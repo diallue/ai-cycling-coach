@@ -16,9 +16,9 @@ from typing import List, Optional, Dict
 
 from database import SessionLocal, engine, Base, get_db
 import models
-import workout_generator
+import physiology_engine as phys
 
-app = FastAPI(title="AI Cycling Coach Multi-User & OAuth2 API")
+app = FastAPI(title="AI Cycling Coach Scientific Multi-User API")
 
 app.add_middleware(
     CORSMiddleware,
@@ -47,6 +47,12 @@ def asegurar_columnas_nuevas():
         "ALTER TABLE objetivos ADD COLUMN IF NOT EXISTS tipo_evento VARCHAR",
         "ALTER TABLE objetivos ADD COLUMN IF NOT EXISTS detalles_evento TEXT",
         "ALTER TABLE objetivos ADD COLUMN IF NOT EXISTS disponibilidad_semanal TEXT",
+        "ALTER TABLE activities ADD COLUMN IF NOT EXISTS average_watts FLOAT",
+        "ALTER TABLE activities ADD COLUMN IF NOT EXISTS variability_index FLOAT",
+        "ALTER TABLE activities ADD COLUMN IF NOT EXISTS intensity_factor FLOAT",
+        "ALTER TABLE activities ADD COLUMN IF NOT EXISTS efficiency_factor FLOAT",
+        "ALTER TABLE activities ADD COLUMN IF NOT EXISTS decoupling FLOAT",
+        "ALTER TABLE activities ADD COLUMN IF NOT EXISTS work_kj FLOAT",
     ]
     for sql in migraciones:
         try:
@@ -62,7 +68,6 @@ def asegurar_columnas_nuevas():
 
 
 def sincronizar_secuencias():
-    """Resincroniza las secuencias auto-incrementales de PostgreSQL con el MAX(id) real."""
     tablas = ["usuarios", "objetivos", "entrenamientos_programados", "fases_macrociclo"]
     for tabla in tablas:
         try:
@@ -90,7 +95,6 @@ INTERVALS_CLIENT_SECRET = os.getenv("INTERVALS_CLIENT_SECRET", "")
 BACKEND_PUBLIC_URL = os.getenv("BACKEND_PUBLIC_URL", "https://ai-cycling-coach-822a.onrender.com")
 BASE_URL = "https://intervals.icu/api/v1/athlete"
 
-# Caché en memoria indexado por usuario_id y estados pendientes de OAuth2
 _TELEMETRIA_CACHE: Dict[int, dict] = {}
 _OAUTH_PENDING_STATES: Dict[str, dict] = {}
 
@@ -170,8 +174,7 @@ def obtener_usuario_actual(
             return usuario
         raise HTTPException(status_code=401, detail="Sesión expirada o inválida. Vuelve a iniciar sesión.")
 
-    usuario_defecto = db.query(models.Usuario).filter(models.Usuario.id == 1).first()
-    return usuario_defecto
+    return db.query(models.Usuario).filter(models.Usuario.id == 1).first()
 
 
 class RegistroPayload(BaseModel):
@@ -238,16 +241,7 @@ def nombre_dia(fecha) -> str:
     return DIAS_ES[fecha.weekday()]
 
 
-def _num(valor, defecto, minimo, maximo):
-    try:
-        n = float(valor)
-    except (TypeError, ValueError):
-        return defecto
-    return max(minimo, min(maximo, n))
-
-
 def credenciales_intervals(usuario: models.Usuario):
-    """Devuelve (athlete_id, httpx_kwargs) soportando tanto OAuth2 Bearer como API_KEY clásica."""
     ath_id = (usuario.intervals_athlete_id or "").strip()
     api_k = (usuario.intervals_api_key or "").strip()
     if not ath_id and usuario.id == 1:
@@ -266,6 +260,7 @@ def credenciales_intervals(usuario: models.Usuario):
 
 
 def obtener_telemetria_intervals_en_vivo(db: Session, usuario: models.Usuario, forzar: bool = False):
+    """Consulta perfil y 60 días de Wellness en Intervals.icu para alimentar Plews/Altini + PMC."""
     ahora = datetime.now()
     uid = usuario.id
     cache_usr = _TELEMETRIA_CACHE.get(uid)
@@ -294,12 +289,13 @@ def obtener_telemetria_intervals_en_vivo(db: Session, usuario: models.Usuario, f
     peso_api = None
     ctl_live = round(act_con_ftp.icu_ctl, 1) if (act_con_ftp and act_con_ftp.icu_ctl) else 0.0
     atl_live = round(act_con_ftp.icu_atl, 1) if (act_con_ftp and act_con_ftp.icu_atl) else 0.0
+    wellness_60d: List[dict] = []
 
     ath_id, auth_kwargs = credenciales_intervals(usuario)
 
     if ath_id and auth_kwargs:
         try:
-            with httpx.Client(timeout=4.5) as client_http:
+            with httpx.Client(timeout=6.0) as client_http:
                 resp_ath = client_http.get(f"{BASE_URL}/{ath_id}", **auth_kwargs)
                 if resp_ath.status_code == 200:
                     data = resp_ath.json()
@@ -332,7 +328,8 @@ def obtener_telemetria_intervals_en_vivo(db: Session, usuario: models.Usuario, f
                                 w_prime = int(s["w_prime"])
                             break
 
-                oldest_w = (ahora - timedelta(days=7)).strftime("%Y-%m-%d")
+                # Ventana de 60 días para algoritmo Plews/Altini (rMSSD 7d vs 60d SWC)
+                oldest_w = (ahora - timedelta(days=60)).strftime("%Y-%m-%d")
                 newest_w = ahora.strftime("%Y-%m-%d")
                 resp_well = client_http.get(
                     f"{BASE_URL}/{ath_id}/wellness",
@@ -342,6 +339,7 @@ def obtener_telemetria_intervals_en_vivo(db: Session, usuario: models.Usuario, f
                 if resp_well.status_code == 200:
                     well_list = resp_well.json()
                     if isinstance(well_list, list) and well_list:
+                        wellness_60d = well_list
                         for w in reversed(well_list):
                             if not isinstance(w, dict):
                                 continue
@@ -368,6 +366,15 @@ def obtener_telemetria_intervals_en_vivo(db: Session, usuario: models.Usuario, f
         except Exception as e:
             print(f"Aviso telemetría Intervals.icu usuario {uid}: {e}")
 
+    tsb_live = round(ctl_live - atl_live, 1)
+    readiness = phys.calcular_readiness_plews_altini(
+        wellness_60d=wellness_60d,
+        ctl=ctl_live,
+        atl=atl_live,
+        tsb=tsb_live,
+        sleep_hours=sleep_hours,
+    )
+
     resultado = {
         "ftp": int(ftp),
         "peso": float(peso),
@@ -380,7 +387,8 @@ def obtener_telemetria_intervals_en_vivo(db: Session, usuario: models.Usuario, f
         "sleep_hours": sleep_hours,
         "ctl": ctl_live,
         "atl": atl_live,
-        "tsb": round(ctl_live - atl_live, 1),
+        "tsb": tsb_live,
+        "readiness": readiness,
     }
     _TELEMETRIA_CACHE[uid] = {"timestamp": ahora, "data": resultado}
     return resultado
@@ -421,7 +429,7 @@ def calcular_niveles_progresion(db: Session, usuario_id: int, ftp: int):
         dur_h = (a.moving_time or 0) / 3600.0
         np_act = a.normalized_power or (ftp * 0.66)
         if_act = np_act / max(150, ftp)
-        kj_act = (np_act * (a.moving_time or 0)) / 1000.0
+        kj_act = getattr(a, "work_kj", None) or ((np_act * (a.moving_time or 0)) / 1000.0)
         if kj_act >= 2000:
             salidas_2000kj += 1
 
@@ -464,108 +472,6 @@ def calcular_niveles_progresion(db: Session, usuario_id: int, ftp: int):
             "modelo": modelo
         }
     }
-
-
-def generar_estructura_respaldo(tipo_sesion: str, duracion_total: int):
-    dur = int(duracion_total or 0)
-    if dur <= 0 or "descanso" in (tipo_sesion or "").lower():
-        return None
-
-    texto = (tipo_sesion or "").lower()
-    cal = max(10, round(dur * 0.15))
-    enf = max(10, round(dur * 0.10))
-    cuerpo = max(15, dur - cal - enf)
-
-    if any(k in texto for k in ["30/15", "ronnestad", "rønnestad", "micro", "sprint"]):
-        reps = 8 if "sprint" not in texto else 6
-        trab_m = 0.5 if "sprint" not in texto else 0.25
-        rec_m = 0.25 if "sprint" not in texto else 2.75
-        pct_t = 120 if "sprint" not in texto else 135
-        usado = round(reps * (trab_m + rec_m))
-        resto_z2 = max(10, cuerpo - usado)
-        return [
-            {"tipo": "continuo", "etiqueta": "Calentamiento progresivo", "duracion_min": cal, "ftp_pct": 60, "cadencia": "90 rpm"},
-            {"tipo": "continuo", "etiqueta": "Base aeróbica Z2", "duracion_min": resto_z2, "ftp_pct": 68, "cadencia": "90-95 rpm"},
-            {"tipo": "intervalos", "etiqueta": "Activaciones Neuromusculares / Cadencia" if "sprint" in texto else "Rønnestad 30/15s VO2max", "repeticiones": reps, "trabajo_min": trab_m, "trabajo_ftp_pct": pct_t, "trabajo_cadencia": "105-110 rpm", "recuperacion_min": rec_m, "recuperacion_ftp_pct": 55},
-            {"tipo": "continuo", "etiqueta": "Enfriamiento Z1", "duracion_min": max(5, dur - (cal + usado + resto_z2)), "ftp_pct": 50, "cadencia": "85 rpm"},
-        ]
-
-    if any(k in texto for k in ["cadencia", "drill"]):
-        reps = 5 if cuerpo >= 50 else 4
-        usado = reps * 8
-        resto_z2 = max(10, cuerpo - usado)
-        return [
-            {"tipo": "continuo", "etiqueta": "Calentamiento progresivo", "duracion_min": cal, "ftp_pct": 58, "cadencia": "90 rpm"},
-            {"tipo": "intervalos", "etiqueta": "Drills Eficiencia Cadencia Alta", "repeticiones": reps, "trabajo_min": 5, "trabajo_ftp_pct": 72, "trabajo_cadencia": "100-105 rpm", "recuperacion_min": 3, "recuperacion_ftp_pct": 62},
-            {"tipo": "continuo", "etiqueta": "Rodaje Z2 aeróbico", "duracion_min": resto_z2, "ftp_pct": 68, "cadencia": "90 rpm"},
-            {"tipo": "continuo", "etiqueta": "Enfriamiento suave", "duracion_min": max(5, dur - (cal + usado + resto_z2)), "ftp_pct": 50, "cadencia": "85 rpm"},
-        ]
-
-    if any(k in texto for k in ["vo2", "hiit", "seiler", "series"]):
-        reps = 4 if cuerpo >= 45 else 3
-        trab_m = 8 if "seiler" in texto or "4x8" in texto else 4
-        rec_m = 4
-        pct_t = 107 if trab_m == 8 else 112
-        usado = reps * (trab_m + rec_m)
-        resto_z2 = max(5, cuerpo - usado)
-        bloques = [
-            {"tipo": "continuo", "etiqueta": "Calentamiento progresivo", "duracion_min": cal, "ftp_pct": 62, "cadencia": "90 rpm"},
-            {"tipo": "intervalos", "etiqueta": f"Series VO2max ({reps}x{trab_m}m)", "repeticiones": reps, "trabajo_min": trab_m, "trabajo_ftp_pct": pct_t, "trabajo_cadencia": "95-100 rpm", "recuperacion_min": rec_m, "recuperacion_ftp_pct": 52},
-        ]
-        if resto_z2 >= 5:
-            bloques.append({"tipo": "continuo", "etiqueta": "Rodaje aeróbico Z2", "duracion_min": resto_z2, "ftp_pct": 66, "cadencia": "90 rpm"})
-        bloques.append({"tipo": "continuo", "etiqueta": "Enfriamiento Z1", "duracion_min": max(5, dur - (cal + usado + (resto_z2 if resto_z2 >= 5 else 0))), "ftp_pct": 50, "cadencia": "85 rpm"})
-        return bloques
-
-    if any(k in texto for k in ["sweet", "ss", "umbral", "ftp", "fuerza", "torque", "tempo", "progresivo", "surge", "z3"]):
-        es_torque = "fuerza" in texto or "torque" in texto or "baja cadencia" in texto
-        pct_trab = 85 if es_torque else (83 if "z3" in texto or "progresivo" in texto else 91)
-        cad_trab = "60-65 rpm" if es_torque else "88-92 rpm"
-        reps = 4 if es_torque else (3 if cuerpo >= 50 else 2)
-        trab_min = 8 if es_torque else min(16, max(10, (cuerpo // reps) - 5))
-        rec_min = 4
-        usado = reps * (trab_min + rec_min)
-        resto_z2 = max(0, cuerpo - usado)
-        bloques = [
-            {"tipo": "continuo", "etiqueta": "Calentamiento progresivo", "duracion_min": cal, "ftp_pct": 60, "cadencia": "90 rpm"},
-        ]
-        if resto_z2 >= 15:
-            bloques.append({"tipo": "continuo", "etiqueta": "Base aeróbica Z2", "duracion_min": resto_z2, "ftp_pct": 68, "cadencia": "90 rpm"})
-            enf_real = dur - (cal + usado + resto_z2)
-        else:
-            enf_real = dur - (cal + usado)
-        bloques.append({
-            "tipo": "intervalos",
-            "etiqueta": "Fuerza-Resistencia Torque" if es_torque else ("Bloques Tempo Z3" if pct_trab < 88 else "Sweet Spot Progresivo"),
-            "repeticiones": reps,
-            "trabajo_min": trab_min,
-            "trabajo_ftp_pct": pct_trab,
-            "trabajo_cadencia": cad_trab,
-            "recuperacion_min": rec_min,
-            "recuperacion_ftp_pct": 55,
-        })
-        bloques.append({"tipo": "continuo", "etiqueta": "Enfriamiento suave", "duracion_min": max(5, enf_real), "ftp_pct": 50, "cadencia": "85 rpm"})
-        return bloques
-
-    if "recupera" in texto or "regenera" in texto or "z1" in texto:
-        return [
-            {"tipo": "continuo", "etiqueta": "Activación suave Z1", "duracion_min": cal, "ftp_pct": 50, "cadencia": "90 rpm"},
-            {"tipo": "continuo", "etiqueta": "Rodaje regenerativo oxigenación", "duracion_min": cuerpo, "ftp_pct": 56, "cadencia": "92-95 rpm"},
-            {"tipo": "continuo", "etiqueta": "Soltar piernas", "duracion_min": enf, "ftp_pct": 48, "cadencia": "85 rpm"},
-        ]
-
-    return [
-        {"tipo": "continuo", "etiqueta": "Calentamiento progresivo", "duracion_min": cal, "ftp_pct": 58, "cadencia": "90 rpm"},
-        {"tipo": "continuo", "etiqueta": "Base aeróbica Z2 (FatMax)", "duracion_min": cuerpo, "ftp_pct": 68, "cadencia": "90-95 rpm"},
-        {"tipo": "continuo", "etiqueta": "Enfriamiento regenerativo", "duracion_min": enf, "ftp_pct": 50, "cadencia": "85 rpm"},
-    ]
-
-
-def normalizar_estructura(bloques, duracion_total, tipo_sesion=""):
-    dur_total_int = int(duracion_total or 0)
-    if dur_total_int <= 0:
-        return None
-    return generar_estructura_respaldo(tipo_sesion, dur_total_int)
 
 
 def cargar_estructura(texto):
@@ -633,12 +539,14 @@ def extraer_sesiones_de_json_truncado(error_str: str):
     return objetos_sesion if objetos_sesion else None
 
 
-def formatear_respuesta_semanal_markdown(guardado: list, ftp: int) -> str:
+def formatear_respuesta_semanal_markdown(guardado: list, ftp: int, auditoria: Optional[List[str]] = None) -> str:
     filas = []
     desglose = []
+    tss_total = 0
     for s in guardado:
         dia_cap = s["dia"].capitalize()
         dur_h = f"{s['duracion_min'] // 60}h {s['duracion_min'] % 60:02d}m" if s["duracion_min"] >= 60 else f"{s['duracion_min']}m"
+        tss_total += s["tss"]
         filas.append(f"| **{dia_cap}** ({s['fecha'][5:]}) | {s['entorno']} | {dur_h} | {s['sesion']} | {s['tss']} |")
 
         pasos_txt = []
@@ -655,16 +563,21 @@ def formatear_respuesta_semanal_markdown(guardado: list, ftp: int) -> str:
         detalle_bloques = " → ".join(pasos_txt) if pasos_txt else "Descanso pasivo y supercompensación."
         desglose.append(f"* **{dia_cap} — {s['sesion']} ({s['tss']} TSS):** {detalle_bloques}")
 
+    bloque_audit = ""
+    if auditoria:
+        bloque_audit = "\n\n### 🛡️ Auditoría Fisiológica Automática\n" + "\n".join(f"* {a}" for a in auditoria)
+
     return (
-        "### 🗓 Planificación Semanal\n\n"
+        f"### 🗓 Planificación Semanal (Total: {tss_total} TSS)\n\n"
         "| Día | Entorno | Duración | Sesión | TSS |\n"
         "| :--- | :--- | :--- | :--- | :--- |\n"
         + "\n".join(filas)
         + f"\n\n### 🔬 Análisis Fisiológico y Ejecución (FTP {ftp}W)\n\n"
         + "\n".join(desglose)
+        + bloque_audit
         + "\n\n### 💡 Pro-Tips del Coach\n"
-        "* **Nutrición intra-entreno:** En sesiones de 90-120 min apunta a **60 g CHO/h**; en tiradas de 3h sube a **80-90 g CHO/h**.\n"
-        "* **Control de deriva cardíaca:** Mantén una cadencia fluida (90-95 rpm en Z2 y 60-65 rpm en bloques específicos de fuerza/torque)."
+        "* **Nutrición intra-entreno (Jeukendrup):** Sesiones de 90–120 min: **60 g CHO/h**; tiradas >2.5 h: **80–90 g CHO/h** (ratio 1:0.8) + 600–700 mg sodio/h.\n"
+        "* **Control de deriva ($Pw:Hr$):** En los bloques Z2 mantén una entrega estable (VI < 1.05) para consolidar tu eficiencia aeróbica."
     )
 
 
@@ -673,7 +586,6 @@ def formatear_respuesta_semanal_markdown(guardado: list, ftp: int) -> str:
 # ============================================================================
 @app.get("/api/auth/intervals/login-url")
 def obtener_url_oauth_intervals():
-    """Genera la URL de autorización OAuth2 hacia Intervals.icu y un state para la app móvil."""
     state = secrets.token_urlsafe(24)
     _OAUTH_PENDING_STATES[state] = {"status": "pending", "created_at": datetime.now()}
 
@@ -709,7 +621,6 @@ def oauth_intervals_callback(
     error: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
-    """Recibe la confirmación de Intervals.icu, canjea el access_token y vincula/crea al ciclista."""
     if error or not code:
         if state and state in _OAUTH_PENDING_STATES:
             _OAUTH_PENDING_STATES[state] = {"status": "error", "detail": error or "Cancelado"}
@@ -746,12 +657,9 @@ def oauth_intervals_callback(
 
         usuario = db.query(models.Usuario).filter(
             models.Usuario.intervals_athlete_id == athlete_id
+        ).first() or db.query(models.Usuario).filter(
+            models.Usuario.email == athlete_email
         ).first()
-
-        if not usuario:
-            usuario = db.query(models.Usuario).filter(
-                models.Usuario.email == athlete_email
-            ).first()
 
         sincronizar_secuencias()
         token_sesion = secrets.token_urlsafe(32)
@@ -777,7 +685,6 @@ def oauth_intervals_callback(
 
         db.commit()
         db.refresh(usuario)
-
         obtener_telemetria_intervals_en_vivo(db, usuario, forzar=True)
 
         if state:
@@ -811,17 +718,12 @@ def oauth_intervals_callback(
 
 @app.get("/api/auth/intervals/poll/{state}")
 def consultar_estado_oauth(state: str):
-    """La app móvil consulta este endpoint cada 2s mientras el usuario autoriza en el navegador."""
     info = _OAUTH_PENDING_STATES.get(state)
     if not info:
         return {"status": "not_found"}
     if info.get("status") == "completed":
         datos = _OAUTH_PENDING_STATES.pop(state, info)
-        return {
-            "status": "completed",
-            "token": datos["token"],
-            "usuario": datos["usuario"]
-        }
+        return {"status": "completed", "token": datos["token"], "usuario": datos["usuario"]}
     return {"status": info.get("status", "pending"), "detail": info.get("detail")}
 
 
@@ -887,7 +789,6 @@ def login_usuario(payload: LoginPayload, db: Session = Depends(get_db)):
     usuario.token_sesion = token
     db.commit()
     db.refresh(usuario)
-
     return {"status": "success", "token": token, "usuario": serializar_usuario(usuario)}
 
 
@@ -928,9 +829,12 @@ def actualizar_perfil_usuario(
 
 @app.get("/")
 def read_root():
-    return {"status": "ok", "message": "Backend VeloCoach Pro Multi-User & OAuth2 activo"}
+    return {"status": "ok", "message": "Backend VeloCoach Pro Scientific Engine activo"}
 
 
+# ============================================================================
+# SINCRONIZACIÓN INTERVALS.ICU (CON Pw:Hr, EF, VI, kJ Y CONCILIACIÓN REAL)
+# ============================================================================
 @app.post("/sync")
 async def sync_activities(
     usuario: models.Usuario = Depends(obtener_usuario_actual),
@@ -983,9 +887,30 @@ async def sync_activities(
         act_db.total_elevation_gain = act.get("total_elevation_gain")
         act_db.tss = act.get("icu_training_load")
         act_db.normalized_power = act.get("icu_weighted_avg_watts")
+        act_db.average_watts = act.get("icu_average_watts") or act.get("average_watts")
         act_db.average_heartrate = act.get("average_heartrate")
         act_db.icu_ftp = act.get("icu_ftp")
         act_db.is_race = act.get("race", False)
+
+        # Métricas científicas avanzadas (Pw:Hr, EF, VI, IF, kJ)
+        act_db.decoupling = act.get("decoupling")
+        act_db.variability_index = act.get("icu_variability_index")
+        if not act_db.variability_index and act_db.normalized_power and act_db.average_watts and act_db.average_watts > 0:
+            act_db.variability_index = round(act_db.normalized_power / act_db.average_watts, 2)
+
+        raw_if = act.get("icu_intensity")
+        if raw_if is not None:
+            act_db.intensity_factor = round(float(raw_if) / 100.0, 2) if float(raw_if) > 3.0 else round(float(raw_if), 2)
+
+        act_db.efficiency_factor = act.get("icu_efficiency_factor")
+        if not act_db.efficiency_factor and act_db.normalized_power and act_db.average_heartrate and act_db.average_heartrate > 70:
+            act_db.efficiency_factor = round(act_db.normalized_power / act_db.average_heartrate, 3)
+
+        raw_joules = act.get("icu_joules")
+        if raw_joules:
+            act_db.work_kj = round(float(raw_joules) / 1000.0, 1)
+        elif act_db.normalized_power and act_db.moving_time:
+            act_db.work_kj = round((act_db.normalized_power * act_db.moving_time) / 1000.0, 1)
 
         if existing_act:
             updated_count += 1
@@ -1017,6 +942,31 @@ async def sync_activities(
     }
 
 
+@app.get("/api/actividad/{activity_id}/analisis")
+def analizar_actividad_post_entreno(
+    activity_id: str,
+    usuario: models.Usuario = Depends(obtener_usuario_actual),
+    db: Session = Depends(get_db)
+):
+    """Analizador post-entreno basado en VI, Pw:Hr, EF y cumplimiento frente a lo programado."""
+    act = db.query(models.Activity).filter(
+        models.Activity.id == activity_id,
+        models.Activity.usuario_id == usuario.id
+    ).first()
+    if not act:
+        raise HTTPException(status_code=404, detail="Actividad no encontrada.")
+
+    telemetria = obtener_telemetria_intervals_en_vivo(db, usuario)
+    sesion_prog = None
+    if act.start_date_local:
+        sesion_prog = db.query(models.EntrenamientoProgramado).filter(
+            models.EntrenamientoProgramado.usuario_id == usuario.id,
+            models.EntrenamientoProgramado.fecha_programada == act.start_date_local.date()
+        ).first()
+
+    return phys.analizar_ejecucion_actividad(act, sesion_prog, telemetria["ftp"])
+
+
 @app.post("/api/disponibilidad")
 def guardar_disponibilidad_semanal(
     payload: DisponibilidadPayload,
@@ -1034,7 +984,6 @@ def guardar_disponibilidad_semanal(
     resumen_disp = f"{', '.join(partes)} (Máx: {round(total_h, 1)}h/sem)"
 
     usuario.disponibilidad_json = resumen_disp
-
     obj = db.query(models.Objetivo).filter(
         models.Objetivo.usuario_id == usuario.id,
         models.Objetivo.activo == True
@@ -1103,6 +1052,10 @@ def checkin_diario_adaptativo(
             datetime.strptime(payload.fecha.strip(), "%Y-%m-%d").date()
             if payload.fecha else datetime.now().date()
         )
+        telemetria = obtener_telemetria_intervals_en_vivo(db, usuario)
+        niveles = calcular_niveles_progresion(db, usuario.id, telemetria["ftp"])
+        readiness = telemetria["readiness"]
+
         obj = db.query(models.Objetivo).filter(
             models.Objetivo.usuario_id == usuario.id,
             models.Objetivo.activo == True
@@ -1126,58 +1079,54 @@ def checkin_diario_adaptativo(
         sensacion = (payload.sensacion_piernas or "normales").lower()
         entorno = payload.entorno or "Indoor"
 
+        # Si el Readiness Plews/Altini está en rojo, protegemos aunque el ciclista pulse "frescas"
+        if readiness["veredicto"] == "REST OR Z1" and sensacion == "frescas":
+            sensacion = "cargadas"
+
         if min_disp == 0 or sensacion == "agotadas":
-            sesion_db.tipo_sesion = "Descanso Total (Adaptado por Check-in)"
-            sesion_db.duracion_minutos_planeada = 0
-            sesion_db.tss_planeado = 0
-            sesion_db.entorno = entorno
-            sesion_db.estructura = None
-            sesion_db.motivo_adaptacion = "Check-in diario: Supercompensación y descanso pasivo."
+            tipo_nuevo = "Descanso Total (Adaptado por Check-in)"
+            bloques = None
+            nota_adapt = "Check-in diario: Descanso pasivo y supercompensación."
         elif sensacion == "cargadas":
-            dur_real = min(min_disp, 75)
-            sesion_db.tipo_sesion = f"Z1/Z2 Regenerativo Activo ({dur_real}m)"
-            sesion_db.duracion_minutos_planeada = dur_real
-            sesion_db.tss_planeado = round((dur_real / 60.0) * 35)
-            sesion_db.entorno = entorno
-            estructura = generar_estructura_respaldo("Regenerativo Z1", dur_real)
-            sesion_db.estructura = json.dumps(estructura, ensure_ascii=False)
-            sesion_db.motivo_adaptacion = f"Check-in diario (piernas cargadas): Rodaje regenerativo durante {dur_real} min."
+            min_disp = min(min_disp, 65)
+            tipo_nuevo = f"Z1/Z2 Regenerativo Activo ({min_disp}m)"
+            bloques = phys.generar_estructura_cientifica(tipo_nuevo, min_disp, niveles)
+            nota_adapt = f"Check-in diario (fatiga / Readiness {readiness['score']}%): Rodaje regenerativo suave."
         elif sensacion == "frescas":
-            if min_disp <= 75:
-                tipo_nuevo = f"Micro-intervalos Rønnestad 30/15s ({min_disp}m)"
-                tss_nuevo = round((min_disp / 60.0) * 78)
-            elif min_disp <= 135:
+            if min_disp <= 70:
+                tipo_nuevo = f"Rønnestad 30/15s VO2max ({min_disp}m)"
+            elif min_disp <= 130:
                 tipo_nuevo = f"Sweet Spot Progresivo + Z2 ({min_disp}m)"
-                tss_nuevo = round((min_disp / 60.0) * 72)
             else:
-                tipo_nuevo = f"Fondo Z2 + Durabilidad Final Sweet Spot ({min_disp}m)"
-                tss_nuevo = round((min_disp / 60.0) * 64)
-            sesion_db.tipo_sesion = tipo_nuevo
-            sesion_db.duracion_minutos_planeada = min_disp
-            sesion_db.tss_planeado = tss_nuevo
-            sesion_db.entorno = entorno
-            estructura = generar_estructura_respaldo(tipo_nuevo, min_disp)
-            sesion_db.estructura = json.dumps(estructura, ensure_ascii=False)
-            sesion_db.motivo_adaptacion = f"Check-in diario (piernas frescas, {min_disp} min en {entorno})."
+                tipo_nuevo = f"Fondo Z2 + Durabilidad Sweet Spot ({min_disp}m)"
+            bloques = phys.generar_estructura_cientifica(tipo_nuevo, min_disp, niveles)
+            nota_adapt = f"Check-in diario (piernas frescas, Readiness {readiness['score']}%): Estímulo calibrado a tus niveles de progresión."
         else:
-            nombre_base = sesion_db.tipo_sesion or "Base Aeróbica Z2 + Tempo"
+            nombre_base = (sesion_db.tipo_sesion or "Base Aeróbica Z2 (FatMax)").split("(")[0].strip()
             if "descanso" in nombre_base.lower():
                 nombre_base = "Base Aeróbica Z2 (FatMax)"
-            sesion_db.tipo_sesion = f"{nombre_base.split('(')[0].strip()} ({min_disp}m)"
-            sesion_db.duracion_minutos_planeada = min_disp
-            sesion_db.tss_planeado = round((min_disp / 60.0) * 58)
-            sesion_db.entorno = entorno
-            estructura = generar_estructura_respaldo(sesion_db.tipo_sesion, min_disp)
-            sesion_db.estructura = json.dumps(estructura, ensure_ascii=False) if estructura else None
-            sesion_db.motivo_adaptacion = f"Check-in diario: Duración ajustada a {min_disp} min hoy."
+            tipo_nuevo = f"{nombre_base} ({min_disp}m)"
+            bloques = phys.generar_estructura_cientifica(tipo_nuevo, min_disp, niveles)
+            nota_adapt = f"Check-in diario: Sesión reajustada matemáticamente a {min_disp} min en {entorno}."
+
+        metricas = phys.calcular_metricas_exactas_bloques(bloques, telemetria["ftp"])
+        sesion_db.tipo_sesion = tipo_nuevo
+        sesion_db.duracion_minutos_planeada = metricas["duracion_min"]
+        sesion_db.tss_planeado = metricas["tss"]
+        sesion_db.entorno = entorno
+        sesion_db.estructura = json.dumps(bloques, ensure_ascii=False) if bloques else None
+        sesion_db.motivo_adaptacion = nota_adapt
 
         db.commit()
-        return {"status": "success", "sesion": sesion_db.tipo_sesion, "duracion": sesion_db.duracion_minutos_planeada}
+        return {"status": "success", "sesion": sesion_db.tipo_sesion, "duracion": sesion_db.duracion_minutos_planeada, "tss": sesion_db.tss_planeado}
     except Exception as e:
         db.rollback()
         return {"error": str(e)}
 
 
+# ============================================================================
+# DIRECTOR DEPORTIVO IA CON GUARDRAILS FISIOLÓGICOS DETERMINISTAS
+# ============================================================================
 @app.post("/chat")
 def chat_entrenador(
     mensaje: MensajeChat,
@@ -1198,6 +1147,7 @@ def chat_entrenador(
         ctl_actual = telemetria["ctl"]
         atl_actual = telemetria["atl"]
         tsb_actual = telemetria["tsb"]
+        readiness = telemetria["readiness"]
 
         niveles = calcular_niveles_progresion(db, uid, ftp_actual)
 
@@ -1208,6 +1158,8 @@ def chat_entrenador(
             models.Activity.usuario_id == uid,
             models.Activity.start_date_local >= hace_un_ano
         ).all()
+
+        eficiencia = phys.calcular_eficiencia_aerobica(acts_ano, ftp_actual)
 
         horas_ultimo_ano = round(sum((a.moving_time or 0) for a in acts_ano) / 3600, 1)
         desnivel_ultimo_ano = int(sum((a.total_elevation_gain or 0) for a in acts_ano))
@@ -1232,6 +1184,14 @@ def chat_entrenador(
             (usuario.disponibilidad_json if usuario.disponibilidad_json else None)
             or (obj_principal.disponibilidad_semanal if obj_principal and obj_principal.disponibilidad_semanal else None)
             or "No especificada aún"
+        )
+
+        contexto_carga = phys.calcular_contexto_carga_semanal(
+            ctl=ctl_actual,
+            tsb=tsb_actual,
+            readiness=readiness,
+            fecha_meta_a=obj_principal.fecha_meta if obj_principal else None,
+            disponibilidad_str=disponibilidad_guardada,
         )
 
         fases_db = []
@@ -1361,9 +1321,20 @@ def chat_entrenador(
                 if disponibilidad_semanal:
                     usuario.disponibilidad_json = disponibilidad_semanal
 
+                disp_efectiva = disponibilidad_semanal or disponibilidad_guardada
+                sesiones_blindadas, auditoria = phys.auditar_y_blindar_semana(
+                    sesiones_raw=sesiones,
+                    ftp=ftp_actual,
+                    niveles=niveles,
+                    readiness=readiness,
+                    contexto_carga=contexto_carga,
+                    disponibilidad_str=disp_efectiva,
+                    eficiencia=eficiencia,
+                )
+
                 resumen_guardado = []
-                for s in sesiones:
-                    fecha_obj = datetime.strptime(s["fecha"].strip(), "%Y-%m-%d").date()
+                for s in sesiones_blindadas:
+                    fecha_obj = s["fecha_obj"]
                     sesion_db = db.query(models.EntrenamientoProgramado).filter(
                         models.EntrenamientoProgramado.usuario_id == uid,
                         models.EntrenamientoProgramado.fecha_programada == fecha_obj
@@ -1378,18 +1349,13 @@ def chat_entrenador(
                     else:
                         sesion_db.objetivo_id = obj.id
 
-                    dur_min = int(s.get("duracion_minutos", 0))
-                    tipo_ses = s.get("tipo_sesion", "Descanso" if dur_min == 0 else "Entrenamiento Estructurado")
-                    sesion_db.tipo_sesion = tipo_ses
-                    sesion_db.entorno = s.get("entorno", "Indoor" if dur_min <= 120 else "Outdoor")
-                    sesion_db.duracion_minutos_planeada = dur_min
-                    sesion_db.tss_planeado = int(s.get("tss", round(dur_min * 0.65))) if dur_min > 0 else 0
-                    sesion_db.estado = s.get("estado", "Pendiente")
-
-                    estructura = generar_estructura_respaldo(tipo_ses, dur_min)
-                    sesion_db.estructura = json.dumps(estructura, ensure_ascii=False) if estructura else None
-                    if s.get("nota_entrenador"):
-                        sesion_db.motivo_adaptacion = s.get("nota_entrenador")
+                    sesion_db.tipo_sesion = s["tipo_sesion"]
+                    sesion_db.entorno = s["entorno"]
+                    sesion_db.duracion_minutos_planeada = s["duracion_minutos"]
+                    sesion_db.tss_planeado = s["tss"]
+                    sesion_db.estado = "Pendiente"
+                    sesion_db.estructura = json.dumps(s["bloques"], ensure_ascii=False) if s["bloques"] else None
+                    sesion_db.motivo_adaptacion = s["nota_entrenador"]
 
                     resumen_guardado.append({
                         "fecha": s["fecha"],
@@ -1398,11 +1364,12 @@ def chat_entrenador(
                         "sesion": sesion_db.tipo_sesion,
                         "duracion_min": sesion_db.duracion_minutos_planeada,
                         "tss": sesion_db.tss_planeado,
-                        "bloques": estructura or []
+                        "bloques": s["bloques"] or []
                     })
                 db.commit()
                 return {
-                    "resultado": "Sesiones semanales guardadas en BD con éxito.",
+                    "resultado": "Sesiones auditadas científicamente y guardadas en BD con éxito.",
+                    "auditoria": auditoria,
                     "guardado": resumen_guardado
                 }
             except Exception as e:
@@ -1414,7 +1381,7 @@ def chat_entrenador(
                 "type": "function",
                 "function": {
                     "name": "estructurar_macrociclo",
-                    "description": "Crea o actualiza un objetivo de la temporada y su plan completo de preparación.",
+                    "description": "Crea o actualiza un objetivo de la temporada y su plan completo de preparación por bloques/fases (Base, Construcción, Pico, Taper).",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -1446,7 +1413,7 @@ def chat_entrenador(
                 "type": "function",
                 "function": {
                     "name": "actualizar_calendario",
-                    "description": "Guarda en la base de datos las sesiones de la semana.",
+                    "description": "Guarda en la base de datos las sesiones de la semana. El motor fisiológico de Python generará los bloques exactos y auditará la carga.",
                     "parameters": {
                         "type": "object",
                         "properties": {
@@ -1457,13 +1424,12 @@ def chat_entrenador(
                                     "type": "object",
                                     "properties": {
                                         "fecha": {"type": "string", "description": "YYYY-MM-DD"},
-                                        "tipo_sesion": {"type": "string", "description": "Título descriptivo: 'Rønnestad 30/15s', 'Sweet Spot Progresivo', 'Z2 + Fuerza Torque 65rpm', 'Z2 FatMax'."},
+                                        "tipo_sesion": {"type": "string", "description": "Protocolo exacto: 'Seiler 4x8m VO2max', 'Rønnestad 30/15s', 'Over-Unders Umbral', 'Sweet Spot Progresivo', 'Torque 65rpm', 'Fondo Z2 + Durabilidad', 'Z2 FatMax', 'Z1 Regenerativo', 'Descanso'."},
                                         "entorno": {"type": "string", "description": "'Indoor' o 'Outdoor'"},
                                         "duracion_minutos": {"type": "integer"},
-                                        "tss": {"type": "integer"},
                                         "nota_entrenador": {"type": "string"}
                                     },
-                                    "required": ["fecha", "tipo_sesion", "duracion_minutos", "tss", "nota_entrenador"]
+                                    "required": ["fecha", "tipo_sesion", "duracion_minutos", "nota_entrenador"]
                                 }
                             }
                         },
@@ -1492,23 +1458,29 @@ def chat_entrenador(
 
         system_prompt = (
             f"Hoy es {nombre_dia(hoy_dt)} {hoy_dt.strftime('%Y-%m-%d')}.\n"
-            f"Eres el Director Deportivo y Fisiólogo Jefe de {usuario.nombre}. Diseñas entrenamientos basados en evidencia científica moderna (Seiler, Rønnestad, Issurin, San Millán, Jeukendrup).\n\n"
-            "📊 TELEMETRÍA EN VIVO Y NIVELES DE PROGRESIÓN:\n"
-            f"- Ciclista: {usuario.nombre} | FTP actual: {ftp_actual}W | Peso: {peso_actual} kg ({wkg_actual} W/kg) | LTHR: {lthr_actual} bpm | FC Máx: {telemetria['max_hr']} bpm.\n"
-            f"- Carga actual: Fitness (CTL) {ctl_actual} | Fatiga (ATL) {atl_actual} | Frescura (TSB) {tsb_actual}.\n"
-            f"- Niveles de Progresión: Z2={niveles['resistencia_z2']}/10 | Torque={niveles['tempo_torque']}/10 | Sweet Spot={niveles['sweet_spot']}/10 | FTP={niveles['umbral_ftp']}/10 | VO2max={niveles['vo2max']}/10 | Durabilidad={niveles['durabilidad_kj']}/10.\n"
-            f"- Últimos 365 días: {horas_ultimo_ano} h y {desnivel_ultimo_ano:,} m desnivel | Salida récord: {salida_mas_larga_h} h ({salida_mas_larga_desnivel:,} m) | Últimas 4 sem: {media_horas_ultimas_4_sem} h/sem.\n\n"
+            f"Eres el Director Deportivo y Fisiólogo Jefe de {usuario.nombre}. Prescribes únicamente con base científica contrastada (Seiler, Plews/Altini, Rønnestad, Coggan, Mujika, San Millán, Jeukendrup).\n\n"
+            "📊 TELEMETRÍA CIENTÍFICA EN VIVO:\n"
+            f"- Ciclista: {usuario.nombre} | FTP: {ftp_actual}W | Peso: {peso_actual} kg ({wkg_actual} W/kg) | LTHR: {lthr_actual} bpm | FC Máx: {telemetria['max_hr']} bpm.\n"
+            f"- PMC: CTL {ctl_actual} | ATL {atl_actual} | TSB {tsb_actual} | ACWR {readiness['acwr']} | Ramp Rate {readiness['ramp_rate']:+.1f} CTL/sem.\n"
+            f"- Readiness ({readiness['fuente']}): {readiness['veredicto']} ({readiness['score']}%) — {readiness['estado_autonomico']}.\n"
+            f"- Eficiencia Aeróbica: EF={eficiencia['ef_actual'] or 'N/A'} (tendencia {eficiencia['ef_tendencia_pct'] or 0:+.1f}%) | {eficiencia['estado_base_aerobica']}.\n"
+            f"- Niveles de Progresión (1.0-9.5): Z2={niveles['resistencia_z2']} | Torque={niveles['tempo_torque']} | Sweet Spot={niveles['sweet_spot']} | FTP={niveles['umbral_ftp']} | VO2max={niveles['vo2max']} | Durabilidad={niveles['durabilidad_kj']}.\n"
+            f"- Últimos 365 días: {horas_ultimo_ano} h y {desnivel_ultimo_ano:,} m | Récord: {salida_mas_larga_h} h ({salida_mas_larga_desnivel:,} m) | Últimas 4 sem: {media_horas_ultimas_4_sem} h/sem.\n\n"
+            "🛡️ GUARDRAILS ACTIVOS ESTA SEMANA (OBLIGATORIO RESPETAR):\n"
+            f"- Estado del ciclo: {contexto_carga['fase_regla']}\n"
+            f"- Rango seguro TSS semanal: {contexto_carga['tss_objetivo_min']}–{contexto_carga['tss_objetivo_max']} TSS | Máx sesiones duras (Z4/Z5): {contexto_carga['max_dias_calidad']}/sem.\n\n"
             "🧠 MEMORIA EN BASE DE DATOS:\n"
             f"- Objetivos: {txt_objetivos}\n"
             f"- Disponibilidad semanal: {disponibilidad_guardada}\n"
             f"- {txt_bloque_hoy}\n"
             f"- Agenda actual: {txt_sesiones_bd}\n\n"
             "REGLAS DE EJECUCIÓN:\n"
-            f"1. Para programar esta semana, usa las fechas desde hoy hasta el domingo: [{fechas_validas_str}].\n"
-            "2. En 'actualizar_calendario', da un 'tipo_sesion' descriptivo (ej. 'VO2max 4x4m', 'Torque 65rpm', 'Sweet Spot Progresivo', 'Z2 FatMax') para que el backend genere los bloques.\n"
-            "3. Tras llamar a 'actualizar_calendario', presenta SIEMPRE:\n"
+            f"1. Para programar esta semana, usa las fechas válidas desde hoy hasta el domingo: [{fechas_validas_str}].\n"
+            "2. En 'actualizar_calendario', indica un 'tipo_sesion' científico claro ('Seiler 4x8m VO2max', 'Rønnestad 30/15s', 'Over-Unders Umbral', 'Sweet Spot Progresivo', 'Torque 65rpm', 'Fondo Z2 + Durabilidad', 'Z2 FatMax', 'Z1 Regenerativo', 'Descanso'). El motor de Python generará los bloques calibrados a sus niveles y calculará el TSS real.\n"
+            "3. Tras llamar a 'actualizar_calendario', usa los datos exactos devueltos en 'guardado' y 'auditoria' para presentar:\n"
             "### 🗓 Planificación Semanal\n(Tabla Markdown)\n"
             f"### 🔬 Análisis Fisiológico y Ejecución (FTP {ftp_actual}W)\n"
+            "### 🛡️ Auditoría Fisiológica Automática\n"
             "### 💡 Pro-Tips del Coach"
         )
 
@@ -1522,6 +1494,7 @@ def chat_entrenador(
 
         herramienta_ejecutada = False
         ultimo_guardado = None
+        ultima_auditoria = None
 
         for _ in range(2):
             try:
@@ -1543,11 +1516,12 @@ def chat_entrenador(
                     return {
                         "respuesta": formatear_respuesta_semanal_markdown(
                             res_emergencia.get("guardado", []),
-                            ftp_actual
+                            ftp_actual,
+                            res_emergencia.get("auditoria"),
                         )
                     }
                 if ultimo_guardado:
-                    return {"respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual)}
+                    return {"respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual, ultima_auditoria)}
                 raise err_groq
 
             msg_ia = respuesta_ia.choices[0].message
@@ -1562,7 +1536,7 @@ def chat_entrenador(
                     args = json.loads(tool_call.function.arguments)
                 except json.JSONDecodeError:
                     if ultimo_guardado:
-                        return {"respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual)}
+                        return {"respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual, ultima_auditoria)}
                     return {"error_interno": "La IA se atascó al procesar los datos. Inténtalo de nuevo."}
 
                 if func_name == "estructurar_macrociclo":
@@ -1583,6 +1557,7 @@ def chat_entrenador(
                         sesiones=args.get("sesiones", [])
                     )
                     ultimo_guardado = resultado.get("guardado")
+                    ultima_auditoria = resultado.get("auditoria")
                 else:
                     resultado = {"aviso": "Consulta leída de memoria."}
 
@@ -1595,12 +1570,15 @@ def chat_entrenador(
                 herramienta_ejecutada = True
 
         if ultimo_guardado:
-            return {"respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual)}
+            return {"respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual, ultima_auditoria)}
         return {"respuesta": "He actualizado tu estructura de entrenamiento en la Agenda."}
     except Exception as e:
         return {"error_interno": f"Fallo en la matriz: {str(e)}"}
 
 
+# ============================================================================
+# ESTADÍSTICAS DEL LABORATORIO (PMC + EF + Pw:Hr + PLEWS/ALTINI + NIVELES)
+# ============================================================================
 @app.get("/stats")
 def obtener_estadisticas_dashboard(
     usuario: models.Usuario = Depends(obtener_usuario_actual),
@@ -1610,7 +1588,15 @@ def obtener_estadisticas_dashboard(
         telemetria = obtener_telemetria_intervals_en_vivo(db, usuario)
         ftp = telemetria["ftp"]
         peso = telemetria["peso"]
+        readiness = telemetria["readiness"]
         niveles = calcular_niveles_progresion(db, usuario.id, ftp)
+
+        hace_60d = datetime.now() - timedelta(days=60)
+        acts_60d = db.query(models.Activity).filter(
+            models.Activity.usuario_id == usuario.id,
+            models.Activity.start_date_local >= hace_60d
+        ).all()
+        eficiencia = phys.calcular_eficiencia_aerobica(acts_60d, ftp)
 
         fecha_limite = datetime.now() - timedelta(days=30)
         historial = db.query(models.Activity).filter(
@@ -1638,9 +1624,11 @@ def obtener_estadisticas_dashboard(
             grafica_atl = [{"value": round(act.icu_atl, 1), "label": act.start_date_local.strftime("%d/%m")} for act in historial]
 
         prompt = (
-            f"El ciclista {usuario.nombre} tiene CTL: {ctl}, ATL: {atl}, TSB: {tsb}, FTP: {ftp}W, peso: {peso}kg ({telemetria['wkg']} W/kg). "
-            f"Sus niveles de progresión actuales son Z2={niveles['resistencia_z2']}/10, SweetSpot={niveles['sweet_spot']}/10, VO2max={niveles['vo2max']}/10, Durabilidad={niveles['durabilidad_kj']}/10. "
-            "Escribe un diagnóstico fisiológico directo y claro (2 párrafos) sobre su estado de forma, fortalezas/limitantes y recomendaciones de carga. Sin saludos."
+            f"El ciclista {usuario.nombre} tiene CTL: {ctl}, ATL: {atl}, TSB: {tsb}, ACWR: {readiness['acwr']}, Ramp Rate: {readiness['ramp_rate']:+.1f}, "
+            f"FTP: {ftp}W ({telemetria['wkg']} W/kg). Readiness ({readiness['fuente']}): {readiness['veredicto']} ({readiness['score']}%), {readiness['estado_autonomico']}. "
+            f"Eficiencia aeróbica: EF={eficiencia['ef_actual']} (tendencia {eficiencia['ef_tendencia_pct']}%), {eficiencia['estado_base_aerobica']}. "
+            f"Niveles: Z2={niveles['resistencia_z2']}, SweetSpot={niveles['sweet_spot']}, Umbral={niveles['umbral_ftp']}, VO2max={niveles['vo2max']}, Durabilidad={niveles['durabilidad_kj']}. "
+            "Escribe un diagnóstico fisiológico riguroso y accionable (2 párrafos) sobre su estado de forma, limitantes reales y recomendación exacta para los próximos 7 días. Sin saludos."
         )
 
         response = client.chat.completions.create(
@@ -1662,6 +1650,8 @@ def obtener_estadisticas_dashboard(
             "hrv_actual": telemetria.get("hrv"),
             "sleep_hours": telemetria.get("sleep_hours"),
             "resting_hr": telemetria.get("resting_hr"),
+            "readiness": readiness,
+            "eficiencia_aerobica": eficiencia,
             "niveles_progresion": niveles,
             "explicacion_ia": response.choices[0].message.content,
             "grafica_ctl": grafica_ctl,
@@ -1671,6 +1661,9 @@ def obtener_estadisticas_dashboard(
         return {"error": str(e)}
 
 
+# ============================================================================
+# EXPORTACIÓN A INTERVALS.ICU / GARMIN / WAHOO / .FIT
+# ============================================================================
 @app.post("/api/exportar/nube/{sesion_id}")
 async def exportar_a_nube(
     sesion_id: int,
@@ -1691,7 +1684,7 @@ async def exportar_a_nube(
 
         estructura = cargar_estructura(sesion.estructura)
         if not estructura and sesion.duracion_minutos_planeada > 0:
-            estructura = generar_estructura_respaldo(sesion.tipo_sesion, sesion.duracion_minutos_planeada)
+            estructura = phys.generar_estructura_cientifica(sesion.tipo_sesion, sesion.duracion_minutos_planeada)
 
         workout_text = estructura_a_texto_intervals(estructura) if estructura else "60m 68%"
         obj = db.query(models.Objetivo).filter(models.Objetivo.id == sesion.objetivo_id).first()
@@ -1702,12 +1695,11 @@ async def exportar_a_nube(
             "type": "Ride",
             "category": "WORKOUT",
             "name": f"AI Coach: {sesion.tipo_sesion[:24]}",
-            "description": f"Sesión generada por VeloCoach Pro para {nombre_objetivo}.\n\n{workout_text}",
+            "description": f"Sesión científica VeloCoach Pro para {nombre_objetivo}.\n\n{workout_text}",
             "indoor": True if "indoor" in (sesion.entorno or "").lower() else False
         }
 
         url = f"{BASE_URL}/{ath_id}/events"
-
         async with httpx.AsyncClient() as client_http:
             response = await client_http.post(url, json=payload, **auth_kwargs)
 
@@ -1738,7 +1730,7 @@ async def exportar_archivo_fit(
 
         estructura = cargar_estructura(sesion.estructura)
         if not estructura and sesion.duracion_minutos_planeada > 0:
-            estructura = generar_estructura_respaldo(sesion.tipo_sesion, sesion.duracion_minutos_planeada)
+            estructura = phys.generar_estructura_cientifica(sesion.tipo_sesion, sesion.duracion_minutos_planeada)
 
         workout_text = estructura_a_texto_intervals(estructura) if estructura else "60m 68%"
         payload = {
@@ -1768,6 +1760,9 @@ async def exportar_archivo_fit(
         return {"error": str(e)}
 
 
+# ============================================================================
+# AGENDA, TEMPORADA Y READINESS EN VIVO
+# ============================================================================
 @app.get("/api/calendario")
 def get_calendario(
     usuario: models.Usuario = Depends(obtener_usuario_actual),
@@ -1777,6 +1772,8 @@ def get_calendario(
         hoy = datetime.now().date()
         uid = usuario.id
         telemetria = obtener_telemetria_intervals_en_vivo(db, usuario)
+        readiness = telemetria["readiness"]
+        niveles = calcular_niveles_progresion(db, uid, telemetria["ftp"])
 
         objetivos = db.query(models.Objetivo).filter(
             models.Objetivo.usuario_id == uid,
@@ -1843,11 +1840,13 @@ def get_calendario(
             models.EntrenamientoProgramado.fecha_programada >= inicio_semana
         ).order_by(models.EntrenamientoProgramado.fecha_programada.asc()).limit(14).all()
 
-        hace_30d = datetime.now() - timedelta(days=30)
+        hace_45d = datetime.now() - timedelta(days=45)
         acts_recientes = db.query(models.Activity).filter(
             models.Activity.usuario_id == uid,
-            models.Activity.start_date_local >= hace_30d
-        ).order_by(models.Activity.start_date_local.desc()).limit(35).all()
+            models.Activity.start_date_local >= hace_45d
+        ).order_by(models.Activity.start_date_local.desc()).limit(40).all()
+
+        eficiencia = phys.calcular_eficiencia_aerobica(acts_recientes, telemetria["ftp"])
 
         mapa_actividades_por_fecha = {}
         actividades_formateadas = []
@@ -1864,7 +1863,7 @@ def get_calendario(
             hr_avg = int(a.average_heartrate or 0)
             tss_act = int(round(a.tss or 0))
             if_act = round(np_w / ftp_ref, 2) if np_w > 0 else 0.0
-            kj_act = int(round((np_w * (a.moving_time or 0)) / 1000.0)) if np_w > 0 else 0
+            kj_act = int(round(getattr(a, "work_kj", None) or ((np_w * (a.moving_time or 0)) / 1000.0))) if np_w > 0 else 0
 
             item_act = {
                 "id": str(a.id),
@@ -1879,56 +1878,27 @@ def get_calendario(
                 "if_val": if_act,
                 "hr_avg": hr_avg,
                 "kj": kj_act,
+                "vi": getattr(a, "variability_index", None),
+                "ef": getattr(a, "efficiency_factor", None),
+                "decoupling_pct": round(a.decoupling, 1) if getattr(a, "decoupling", None) is not None else None,
             }
             actividades_formateadas.append(item_act)
             if fecha_str not in mapa_actividades_por_fecha or dur_min > mapa_actividades_por_fecha[fecha_str]["duracion_min"]:
                 mapa_actividades_por_fecha[fecha_str] = item_act
-
-        ctl_v = telemetria["ctl"]
-        atl_v = telemetria["atl"]
-        tsb_v = telemetria["tsb"]
-        acwr = round(atl_v / max(15.0, ctl_v), 2) if ctl_v > 0 else 1.0
-
-        score = 75
-        if tsb_v >= 5:
-            score += 15
-        elif tsb_v >= -10:
-            score += 5
-        elif tsb_v >= -22:
-            score -= 12
-        else:
-            score -= 30
-
-        if acwr > 1.35:
-            score -= 15
-        elif 0.85 <= acwr <= 1.20:
-            score += 5
-
-        if telemetria.get("sleep_hours"):
-            if telemetria["sleep_hours"] >= 7.5:
-                score += 8
-            elif telemetria["sleep_hours"] < 6.0:
-                score -= 15
-
-        score = max(15, min(99, score))
-        if score >= 75:
-            veredicto_rt = "TRAIN HARD"
-            color_rt = "#10b981"
-            consejo_rt = f"Luz verde ({score}%). TSB en {tsb_v} (ACWR {acwr}). Óptimo para completar las series clave."
-        elif score >= 48:
-            veredicto_rt = "TRAIN MODERATE"
-            color_rt = "#f59e0b"
-            consejo_rt = f"Carga moderada ({score}%). TSB en {tsb_v} (ACWR {acwr}). Prioriza precisión en Z2/Z3 sin picos máximos."
-        else:
-            veredicto_rt = "REST OR Z1"
-            color_rt = "#f43f5e"
-            consejo_rt = f"Fatiga alta ({score}%). TSB en {tsb_v} (ACWR {acwr}). Convierte hoy a Z1 Regenerativo o descanso."
 
         nombre_obj = obj.nombre if obj else "Configura tu Objetivo"
         fecha_obj = obj.fecha_meta.strftime("%Y-%m-%d") if (obj and obj.fecha_meta) else None
         disp_actual = (
             (usuario.disponibilidad_json if usuario.disponibilidad_json else None)
             or (obj.disponibilidad_semanal if obj else None)
+        )
+
+        contexto_carga = phys.calcular_contexto_carga_semanal(
+            ctl=telemetria["ctl"],
+            tsb=telemetria["tsb"],
+            readiness=readiness,
+            fecha_meta_a=obj.fecha_meta if obj else None,
+            disponibilidad_str=disp_actual,
         )
 
         sesiones_salida = []
@@ -1941,7 +1911,7 @@ def get_calendario(
 
             est_cargada = cargar_estructura(getattr(s, "estructura", None))
             if not est_cargada and (s.duracion_minutos_planeada or 0) > 0:
-                est_cargada = generar_estructura_respaldo(s.tipo_sesion, s.duracion_minutos_planeada)
+                est_cargada = phys.generar_estructura_cientifica(s.tipo_sesion, s.duracion_minutos_planeada, niveles)
                 if est_cargada:
                     s.estructura = json.dumps(est_cargada, ensure_ascii=False)
                     hubo_autopoblado = True
@@ -1970,21 +1940,17 @@ def get_calendario(
                 "peso": telemetria["peso"],
                 "lthr": telemetria["lthr"],
                 "max_hr": telemetria["max_hr"],
-                "ctl": ctl_v,
-                "atl": atl_v,
-                "tsb": tsb_v,
+                "ctl": telemetria["ctl"],
+                "atl": telemetria["atl"],
+                "tsb": telemetria["tsb"],
                 "hrv": telemetria.get("hrv"),
                 "resting_hr": telemetria.get("resting_hr"),
                 "sleep_hours": telemetria.get("sleep_hours"),
                 "objetivo": nombre_obj,
                 "fecha_meta": fecha_obj,
-                "rest_or_train": {
-                    "score": score,
-                    "veredicto": veredicto_rt,
-                    "color": color_rt,
-                    "acwr": acwr,
-                    "consejo": consejo_rt
-                }
+                "rest_or_train": readiness,
+                "eficiencia_aerobica": eficiencia,
+                "guardrails_semana": contexto_carga,
             },
             "macrociclo": {
                 "objetivo": nombre_obj,

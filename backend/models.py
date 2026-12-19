@@ -4,7 +4,7 @@ from database import Base
 
 
 class Usuario(Base):
-    """Entidad central del ciclista con autenticación, credenciales Intervals.icu propias y telemetría."""
+    """Entidad central del ciclista con autenticación, OAuth2/API Key de Intervals.icu y telemetría."""
     __tablename__ = "usuarios"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -44,7 +44,14 @@ class Activity(Base):
 
     tss = Column(Float, nullable=True)
     normalized_power = Column(Float, nullable=True)
+    average_watts = Column(Float, nullable=True)
     average_heartrate = Column(Float, nullable=True)
+    variability_index = Column(Float, nullable=True)
+    intensity_factor = Column(Float, nullable=True)
+    efficiency_factor = Column(Float, nullable=True)
+    decoupling = Column(Float, nullable=True)
+    work_kj = Column(Float, nullable=True)
+
     icu_ftp = Column(Integer, nullable=True)
     icu_ctl = Column(Float, nullable=True)
     icu_atl = Column(Float, nullable=True)
