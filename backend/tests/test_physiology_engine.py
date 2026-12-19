@@ -285,6 +285,46 @@ class TestScientificPhysiologyEngine(unittest.TestCase):
             "consulta",
         )
 
+    def test_availability_zero_hours_forces_rest_and_parses_variants(self):
+        """Verifica que 0h en disponibilidad convierte en Descanso obligatorio y parsea variantes."""
+        from datetime import date
+
+        mapa = phys.parsear_disponibilidad_diaria("L=0h, M=1.5h, X=0h, J=2h, V=0h, S=4h, D=0h (Máx: 7.5h/sem)")
+        self.assertEqual(mapa, {0: 0, 1: 90, 2: 0, 3: 120, 4: 0, 5: 240, 6: 0})
+
+        mapa_nombres = phys.parsear_disponibilidad_diaria("Lunes: descanso, Sábado: 3.5h, Domingo: no puedo")
+        self.assertEqual(mapa_nombres[0], 0)
+        self.assertEqual(mapa_nombres[5], 210)
+        self.assertEqual(mapa_nombres[6], 0)
+
+        sabado = date(2026, 12, 19)
+        domingo = date(2026, 12, 20)
+        sesiones_llm = [
+            {"fecha": "2026-12-19", "tipo_sesion": "Fondo Z2", "entorno": "Outdoor", "duracion_minutos": 300, "nota_entrenador": "Largo"},
+            {"fecha": "2026-12-20", "tipo_sesion": "Sweet Spot Progresivo", "entorno": "Indoor", "duracion_minutos": 90, "nota_entrenador": "Domingo"},
+        ]
+        readiness_ok = {"score": 82, "veredicto": "TRAIN HARD", "ramp_rate": 2.0, "monotonia_foster": 1.2}
+        ctx = phys.calcular_contexto_carga_semanal(65.0, -3.0, readiness_ok, sabado + timedelta(days=90), "L=0h, M=1.5h, X=0h, J=2h, V=0h, S=4h, D=0h")
+        niveles = {"resistencia_z2": 5.0, "tempo_torque": 4.5, "sweet_spot": 5.0, "umbral_ftp": 5.0, "vo2max": 5.0, "durabilidad_kj": 5.0}
+
+        res, audit = phys.auditar_y_blindar_semana(
+            sesiones_raw=sesiones_llm,
+            ftp=300,
+            niveles=niveles,
+            readiness=readiness_ok,
+            contexto_carga=ctx,
+            disponibilidad_str="L=0h, M=1.5h, X=0h, J=2h, V=0h, S=4h, D=0h (Máx: 7.5h/sem)",
+            fecha_min=sabado,
+            fecha_max=domingo,
+        )
+        # Sábado recortado de 300m a 240m (4h) y Domingo (0h) forzado a Descanso Total (0m, 0 TSS)
+        self.assertEqual(res[0]["duracion_minutos"], 240)
+        self.assertEqual(res[1]["duracion_minutos"], 0)
+        self.assertEqual(res[1]["tss"], 0)
+        self.assertEqual(res[1]["tipo_sesion"], "Descanso Total")
+        self.assertEqual(res[1]["entorno"], "Descanso")
+        self.assertIsNone(res[1]["bloques"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1176,7 +1176,7 @@ def guardar_disponibilidad_semanal(
     partes = []
     total_h = 0.0
     for d in orden:
-        h = round(float(payload.horas_por_dia.get(d, 0)), 1)
+        h = max(0.0, round(float(payload.horas_por_dia.get(d, 0)), 1))
         total_h += h
         h_str = f"{int(h)}h" if h.is_integer() else f"{h}h"
         partes.append(f"{d}={h_str}")
@@ -1190,8 +1190,52 @@ def guardar_disponibilidad_semanal(
     if obj:
         obj.disponibilidad_semanal = resumen_disp
 
+    # Aplicar de inmediato la nueva disponibilidad a las sesiones futuras pendientes ya programadas
+    disp_map = phys.parsear_disponibilidad_diaria(resumen_disp)
+    hoy_l = phys.hoy_local()
+    pendientes_futuras = db.query(models.EntrenamientoProgramado).filter(
+        models.EntrenamientoProgramado.usuario_id == usuario.id,
+        models.EntrenamientoProgramado.fecha_programada >= hoy_l,
+        models.EntrenamientoProgramado.estado != "Completado",
+        models.EntrenamientoProgramado.actividad_completada_id.is_(None),
+    ).all()
+
+    ajustadas = 0
+    if pendientes_futuras and disp_map:
+        telemetria = obtener_telemetria_intervals_en_vivo(db, usuario)
+        niveles = calcular_niveles_progresion(db, usuario.id, telemetria["ftp"], peso=telemetria["peso"])
+        for ses in pendientes_futuras:
+            wd = ses.fecha_programada.weekday()
+            if wd not in disp_map:
+                continue
+            tope_min = disp_map[wd]
+            if tope_min == 0 and (ses.duracion_minutos_planeada or 0) > 0:
+                ses.tipo_sesion = "Descanso Total"
+                ses.entorno = "Descanso"
+                ses.duracion_minutos_planeada = 0
+                ses.tss_planeado = 0
+                ses.estructura = None
+                ses.motivo_adaptacion = "Día ajustado a descanso según tu disponibilidad semanal."
+                ajustadas += 1
+            elif tope_min > 0 and (ses.duracion_minutos_planeada or 0) > tope_min:
+                bloques = phys.generar_estructura_cientifica(
+                    ses.tipo_sesion,
+                    tope_min,
+                    niveles,
+                    ftp=telemetria["ftp"],
+                    cp=telemetria["cp"],
+                    w_prime=telemetria["w_prime"],
+                    peso=telemetria["peso"],
+                )
+                m_new = phys.calcular_metricas_exactas_bloques(bloques, telemetria["ftp"], peso=telemetria["peso"])
+                ses.duracion_minutos_planeada = m_new["duracion_min"]
+                ses.tss_planeado = m_new["tss"]
+                ses.estructura = json.dumps(bloques, ensure_ascii=False) if bloques else None
+                ses.motivo_adaptacion = f"Duración recortada a {tope_min} min según tu disponibilidad semanal."
+                ajustadas += 1
+
     db.commit()
-    return {"status": "success", "disponibilidad": resumen_disp}
+    return {"status": "success", "disponibilidad": resumen_disp, "sesiones_ajustadas": ajustadas}
 
 
 @app.post("/api/objetivos")
@@ -1496,10 +1540,10 @@ def chat_entrenador(
                     obj.prioridad = prio_limpia
                     if tipo_evento:
                         obj.tipo_evento = tipo_evento
-                    if disponibilidad_semanal:
+                    if disponibilidad_semanal and not phys.parsear_disponibilidad_diaria(usuario.disponibilidad_json) and phys.parsear_disponibilidad_diaria(disponibilidad_semanal):
                         obj.disponibilidad_semanal = disponibilidad_semanal
 
-                if disponibilidad_semanal:
+                if disponibilidad_semanal and not phys.parsear_disponibilidad_diaria(usuario.disponibilidad_json) and phys.parsear_disponibilidad_diaria(disponibilidad_semanal):
                     usuario.disponibilidad_json = disponibilidad_semanal
 
                 if fases:
@@ -1554,13 +1598,21 @@ def chat_entrenador(
                         obj.nombre = objetivo
                     if fecha_meta:
                         obj.fecha_meta = datetime.strptime(fecha_meta.strip(), "%Y-%m-%d").date()
-                    if disponibilidad_semanal:
-                        obj.disponibilidad_semanal = disponibilidad_semanal
 
-                if disponibilidad_semanal:
+                # NUNCA dejar que el LLM sobrescriba la disponibilidad guardada del usuario con texto libre no parseable.
+                # La disponibilidad guardada en Temporada (L-D) es siempre la fuente de verdad.
+                disp_map_guardada = phys.parsear_disponibilidad_diaria(disponibilidad_guardada)
+                disp_map_llm = phys.parsear_disponibilidad_diaria(disponibilidad_semanal)
+                if disp_map_guardada:
+                    disp_efectiva = disponibilidad_guardada
+                elif disp_map_llm:
+                    disp_efectiva = disponibilidad_semanal
                     usuario.disponibilidad_json = disponibilidad_semanal
+                    if obj:
+                        obj.disponibilidad_semanal = disponibilidad_semanal
+                else:
+                    disp_efectiva = disponibilidad_guardada
 
-                disp_efectiva = disponibilidad_semanal or disponibilidad_guardada
                 sesiones_blindadas, auditoria = phys.auditar_y_blindar_semana(
                     sesiones_raw=sesiones,
                     ftp=ftp_actual,
@@ -1707,7 +1759,6 @@ def chat_entrenador(
                     "parameters": {
                         "type": "object",
                         "properties": {
-                            "disponibilidad_semanal": {"type": "string"},
                             "sesiones": {
                                 "type": "array",
                                 "items": {
@@ -1731,7 +1782,22 @@ def chat_entrenador(
 
         num_dias_plan = (fecha_max_plan - fecha_min_plan).days + 1
         fechas_validas = [fecha_min_plan + timedelta(days=i) for i in range(num_dias_plan)]
-        fechas_validas_str = ", ".join(f"{d.strftime('%Y-%m-%d')} ({nombre_dia(d)})" for d in fechas_validas)
+        disp_map_prompt = phys.parsear_disponibilidad_diaria(disponibilidad_guardada)
+        fechas_validas_detalle = []
+        for d in fechas_validas:
+            wd = d.weekday()
+            if wd in disp_map_prompt:
+                mins_d = disp_map_prompt[wd]
+                if mins_d == 0:
+                    tag_disp = "0h → DESCANSO OBLIGATORIO (NO PONER ENTRENO)"
+                else:
+                    h_d = round(mins_d / 60.0, 1)
+                    h_txt = f"{int(h_d)}h" if h_d.is_integer() else f"{h_d}h"
+                    tag_disp = f"máx {h_txt} ({mins_d}m)"
+                fechas_validas_detalle.append(f"{d.strftime('%Y-%m-%d')} ({nombre_dia(d)}: {tag_disp})")
+            else:
+                fechas_validas_detalle.append(f"{d.strftime('%Y-%m-%d')} ({nombre_dia(d)})")
+        fechas_validas_str = ", ".join(fechas_validas_detalle)
 
         txt_objetivos = (
             " | ".join(f"[Prioridad {o.prioridad}] {o.nombre} ({o.fecha_meta})" for o in objetivos_activos)

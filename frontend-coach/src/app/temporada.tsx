@@ -142,7 +142,11 @@ export default function TemporadaScreen() {
       if (res.ok && data.status === 'success') {
         setDispModalVisible(false);
         await cargarDatosTemporada();
-        Alert.alert('Disponibilidad Guardada 🕒', 'El Coach IA respetará estos topes diarios.');
+        const extra =
+          data.sesiones_ajustadas && data.sesiones_ajustadas > 0
+            ? ` También se han ajustado ${data.sesiones_ajustadas} sesión(es) de tu agenda actual.`
+            : '';
+        Alert.alert('Disponibilidad Guardada 🕒', `El Coach respetará estos topes diarios.${extra}`);
       } else {
         Alert.alert('Error', data.detail || data.error || 'No se pudo guardar la disponibilidad.');
       }

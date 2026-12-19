@@ -1303,14 +1303,50 @@ def proyectar_pmc_semanal(
 # ============================================================================
 def parsear_disponibilidad_diaria(texto_disp: Optional[str]) -> Dict[int, int]:
     """
-    Convierte 'L=2h, M=2h, X=2h, J=2h, V=0h, S=5h, D=6h' en minutos máximos por weekday (0=L..6=D).
+    Convierte configuraciones de disponibilidad en minutos máximos por weekday (0=L..6=D).
+    Soporta tanto el formato estándar ('L=2h, M=0h, X=1.5h, ...') como variantes con
+    dos puntos, espacios o nombres completos ('Lunes: descanso', 'Domingo=0h').
     """
     if not texto_disp:
         return {}
+    txt = str(texto_disp).upper()
+    txt = (
+        txt.replace("Á", "A")
+        .replace("É", "E")
+        .replace("Í", "I")
+        .replace("Ó", "O")
+        .replace("Ú", "U")
+    )
     mapa_letras = {"L": 0, "M": 1, "X": 2, "J": 3, "V": 4, "S": 5, "D": 6}
+    mapa_nombres = {
+        "LUNES": 0,
+        "MARTES": 1,
+        "MIERCOLES": 2,
+        "JUEVES": 3,
+        "VIERNES": 4,
+        "SABADO": 5,
+        "DOMINGO": 6,
+    }
     resultado: Dict[int, int] = {}
-    for letra, val_str in re.findall(r"\b([LMXJVSD])\s*=\s*(\d+(?:\.\d+)?)\s*h", texto_disp.upper()):
-        resultado[mapa_letras[letra]] = int(round(float(val_str) * 60))
+
+    # 1. Formato estándar por inicial: L=2h, V=0h, S: 3.5h, D=descanso
+    for letra, val_str in re.findall(r"\b([LMXJVSD])\s*[:=]\s*(\d+(?:[.,]\d+)?)\s*H?\b", txt):
+        resultado[mapa_letras[letra]] = int(round(float(val_str.replace(",", ".")) * 60))
+    for letra in re.findall(r"\b([LMXJVSD])\s*[:=]\s*(?:DESCANSO|NO|OFF|LIBRE)\b", txt):
+        resultado[mapa_letras[letra]] = 0
+
+    # 2. Formato con nombre completo del día: Lunes=0h, Viernes: descanso
+    for nombre, val_str in re.findall(
+        r"\b(LUNES|MARTES|MIERCOLES|JUEVES|VIERNES|SABADO|DOMINGO)\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*H\b",
+        txt,
+    ):
+        resultado[mapa_nombres[nombre]] = int(round(float(val_str.replace(",", ".")) * 60))
+    for nombre in re.findall(
+        r"\b(LUNES|MARTES|MIERCOLES|JUEVES|VIERNES|SABADO|DOMINGO)\s*[:=]?\s*(?:DESCANSO|NO\s+PUEDO|NO|OFF|LIBRE|0\s*H?)\b",
+        txt,
+    ):
+        resultado[mapa_nombres[nombre]] = 0
+
     return resultado
 
 
@@ -1471,15 +1507,18 @@ def auditar_y_blindar_semana(
         entorno = str(s.get("entorno", "Indoor" if dur <= 120 else "Outdoor")).strip()
         nota = str(s.get("nota_entrenador") or "").strip()
 
-        # 1. Respetar tope diario de disponibilidad
+        # 1. Respetar tope diario de disponibilidad (inviolable: 0h = Descanso obligatorio)
         if wd in disp_map:
             tope_min = disp_map[wd]
-            if tope_min == 0 and dur > 0:
-                auditoria.append(f"{fecha_str}: ajustado a Descanso por disponibilidad (0h).")
+            if tope_min == 0:
+                if dur > 0 or "descanso" not in tipo.lower():
+                    auditoria.append(f"{fecha_str}: ajustado a Descanso porque ese día tienes 0h disponibles.")
                 dur = 0
                 tipo = "Descanso Total"
+                entorno = "Descanso"
+                nota = "Día sin bicicleta según tu disponibilidad semanal configurada."
             elif dur > tope_min:
-                auditoria.append(f"{fecha_str}: duración recortada de {dur}m a {tope_min}m por tope diario.")
+                auditoria.append(f"{fecha_str}: duración recortada de {dur}m a {tope_min}m por tu tope diario.")
                 dur = tope_min
 
         clase = clasificar_intensidad_sesion(tipo, dur)
