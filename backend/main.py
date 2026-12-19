@@ -91,7 +91,7 @@ def sincronizar_secuencias():
 asegurar_columnas_nuevas()
 sincronizar_secuencias()
 
-client = Groq(api_key=os.getenv("GROQ_API_KEY"))
+client = Groq(api_key=os.getenv("GROQ_API_KEY"), timeout=25.0)
 
 DEFAULT_ATHLETE_ID = os.getenv("INTERVALS_ATHLETE_ID")
 DEFAULT_API_KEY = os.getenv("INTERVALS_API_KEY")
@@ -214,7 +214,10 @@ def obtener_usuario_actual(
             return usuario
         raise HTTPException(status_code=401, detail="Sesión expirada o inválida. Vuelve a iniciar sesión.")
 
-    return db.query(models.Usuario).filter(models.Usuario.id == 1).first()
+    usuario_default = db.query(models.Usuario).filter(models.Usuario.id == 1).first()
+    if not usuario_default:
+        raise HTTPException(status_code=401, detail="No hay sesión activa. Inicia sesión primero.")
+    return usuario_default
 
 
 class RegistroPayload(BaseModel):
@@ -639,7 +642,7 @@ def extraer_sesiones_de_json_truncado(error_str: str):
     partes = error_str.split('"fecha"')
     for p in partes[1:]:
         fragmento = '{"fecha"' + p
-        idx_cierre = fragmento.find('{"fecha"')
+        idx_cierre = fragmento.find('{"fecha"', 1)
         if idx_cierre != -1:
             fragmento = fragmento[:idx_cierre]
         fragmento_limpio = fragmento.replace('\\n', '\n').replace('\\"', '"')
@@ -1183,9 +1186,15 @@ def crear_o_actualizar_objetivo(
     usuario: models.Usuario = Depends(obtener_usuario_actual),
     db: Session = Depends(get_db)
 ):
+    if not payload.nombre or not payload.nombre.strip():
+        raise HTTPException(status_code=400, detail="Introduce un nombre válido para el objetivo.")
+    try:
+        fecha_dt = datetime.strptime(payload.fecha_meta.strip(), "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Formato de fecha inválido. Usa YYYY-MM-DD (ej. 2027-06-20).")
+
     try:
         sincronizar_secuencias()
-        fecha_dt = datetime.strptime(payload.fecha_meta.strip(), "%Y-%m-%d").date()
         prio = (payload.prioridad or "B").upper()[:1]
         nuevo = models.Objetivo(
             usuario_id=usuario.id,
@@ -1202,7 +1211,7 @@ def crear_o_actualizar_objetivo(
         return {"status": "success", "id": nuevo.id, "nombre": nuevo.nombre, "prioridad": nuevo.prioridad}
     except Exception as e:
         db.rollback()
-        return {"error": str(e)}
+        raise HTTPException(status_code=500, detail=f"Error guardando objetivo: {str(e)}")
 
 
 @app.delete("/api/objetivos/{objetivo_id}")

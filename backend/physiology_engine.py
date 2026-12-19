@@ -1671,3 +1671,62 @@ def analizar_ejecucion_actividad(act, sesion_planeada, ftp: int, peso: float = 7
         "cumplimiento_pct": cumplimiento_pct,
         "observaciones": observaciones,
     }
+
+
+# ============================================================================
+# 11. ROUTER DETERMINISTA DE INTENCIÓN DEL CHAT (EVITA REPLANIFICAR ANTE DUDAS)
+# ============================================================================
+def clasificar_intencion_chat(texto_usuario: str, ultimo_mensaje_ia: Optional[str] = None) -> str:
+    """
+    Clasifica la intención del mensaje del ciclista de forma determinista ANTES de pasar
+    tools al LLM:
+      - 'consulta': dudas, explicaciones, auditorías, nutrición, consejos (NUNCA modifica BD).
+      - 'planificar_semana': petición explícita de planificar, replanificar, adaptar o cambiar sesiones.
+      - 'planificar_macrociclo': petición explícita de estructurar temporada/macrociclo o añadir objetivo.
+    """
+    t = (texto_usuario or "").strip().lower()
+    if not t:
+        return "consulta"
+
+    # Normalización ligera de tildes para robustez ante escritura rápida en móvil
+    t_norm = (
+        t.replace("á", "a")
+        .replace("é", "e")
+        .replace("í", "i")
+        .replace("ó", "o")
+        .replace("ú", "u")
+    )
+
+    # 1. Macrociclo / Temporada / Objetivos A-B-C (solo ante verbos de acción explícitos)
+    patrones_macro = [
+        r"\b(estructura|estructurame|crea|creame|disena|diseña|monta|genera|actualiza|rehaz)\b.{0,40}\b(macrociclo|temporada|bloques|fases|plan por bloques)\b",
+        r"\b(anade|anadir|agrega|agregar|pon|ponme|crea|crear|registra|registrar)\b.{0,35}\b(objetivo|carrera\s*[abc]|reto|prueba)\b",
+        r"\bquiero\s+anadir\s+un\s+objetivo\b",
+        r"\bplan\s+por\s+bloques\b",
+    ]
+    if any(re.search(p, t_norm) for p in patrones_macro):
+        return "planificar_macrociclo"
+
+    # 2. Planificar / Replanificar / Adaptar calendario semanal (verbos imperativos o acción explícita)
+    patrones_semana = [
+        r"\b(planifica|planificame|replanifica|replanificame|programa|programame)\b",
+        r"\b(adapta|adaptame|ajusta|ajustame|cambia|cambiame|modifica|modificame|reajusta|reajustame|sustituye|sustituyeme|reemplaza|actualiza|actualizame)\b.{0,40}\b(sesion|entreno|entrenamiento|semana|agenda|calendario|hoy|manana|lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b",
+        r"\b(pon|ponme|anade|anademe|quita|quitame|borra|borrame|elimina|eliminame|mueve|mueveme|pasa|pasame)\b.{0,35}\b(sesion|entreno|entrenamiento|descanso|rodillo|series|z1|z2|dia|hoy|manana)\b",
+        r"\b(hazme|generame|creame|montame|preparame)\b.{0,35}\b(semana|entrenamiento|entreno|sesion|plan\s+semanal|agenda)\b",
+        r"\b(si|dale|ok|perfecto|vale)\b.{0,25}\b(cambialo|cambiamelo|aplicalo|guardalo|actualiza|planificalo|haz\s+el\s+cambio|ponlo)\b",
+        r"\b(actualiza|guarda|aplica)\s+(en\s+)?(la\s+agenda|el\s+calendario|el\s+plan)\b",
+    ]
+    if any(re.search(p, t_norm) for p in patrones_semana):
+        # Protección extra: si es una pregunta pura ("¿por qué cambiaste...?", "¿cómo planificas...?"), sigue siendo consulta
+        if re.search(r"^(por\s+que|como\s+funciona|que\s+es|que\s+significa|explicame\s+por\s+que)\b", t_norm.lstrip("¿? ")):
+            return "consulta"
+        return "planificar_semana"
+
+    # 3. Confirmación corta explícita tras propuesta de cambio del coach
+    if re.fullmatch(r"(si|si,?\s*por\s+favor|ok|vale|adelante|hazlo|perfecto,?\s*hazlo)[.!]*", t_norm):
+        ia_prev = (ultimo_mensaje_ia or "").lower()
+        if any(k in ia_prev for k in ["¿quieres que te lo cambie", "¿quieres que actualice", "puedo actualizar tu agenda", "dímelo y lo actualizo"]):
+            return "planificar_semana"
+
+    # Por defecto SIEMPRE 'consulta' (solo lectura, cero modificaciones accidentales de BD)
+    return "consulta"
