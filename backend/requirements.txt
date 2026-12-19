@@ -8,3 +8,4 @@ sqlalchemy
 httpx
 google-genai
 groq
+tzdata

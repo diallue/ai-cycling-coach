@@ -163,7 +163,8 @@ class TestScientificPhysiologyEngine(unittest.TestCase):
 
     def test_auditar_y_blindar_semana_end_to_end(self):
         """Verifica guardrails completos: Seiler (nunca 2 días duros seguidos), W'bal, nutrición y citas."""
-        hoy = datetime.now().date()
+        hoy = phys.hoy_local()
+        # Ventana explícita de 3 días hacia adelante para aislar la regla de días consecutivos
         sesiones_propuestas = [
             {"fecha": (hoy + timedelta(days=1)).strftime("%Y-%m-%d"), "tipo_sesion": "Rønnestad 30/15s VO2max", "entorno": "Indoor", "duracion_minutos": 75, "nota_entrenador": "VO2"},
             {"fecha": (hoy + timedelta(days=2)).strftime("%Y-%m-%d"), "tipo_sesion": "Seiler 4x8m VO2max", "entorno": "Indoor", "duracion_minutos": 80, "nota_entrenador": "VO2 consecutivo"},
@@ -183,6 +184,8 @@ class TestScientificPhysiologyEngine(unittest.TestCase):
             cp=294,
             w_prime=20000,
             peso=70.0,
+            fecha_min=hoy,
+            fecha_max=hoy + timedelta(days=6),
         )
         self.assertEqual(len(res), 3)
         # El segundo día duro consecutivo DEBE convertirse a Z2 FatMax por regla Seiler
@@ -194,6 +197,48 @@ class TestScientificPhysiologyEngine(unittest.TestCase):
             self.assertTrue(s["w_bal_sim"]["factible"])
             self.assertGreaterEqual(len(s["evidencia"]["citas"]), 1)
             self.assertIn("cho_rango", s["nutricion"])
+
+    def test_rejects_past_days_next_week_and_duplicates(self):
+        """
+        Regresión: simula sábado (ej. 2026-12-19) donde el LLM propone:
+        - Viernes (ayer, pasado) -> debe descartarse
+        - Dos entrenamientos distintos para el sábado -> debe quedar solo 1
+        - Domingo -> debe conservarse
+        - Lunes siguiente (otra semana) -> debe descartarse
+        """
+        from datetime import date
+
+        sabado = date(2026, 12, 19)
+        viernes_ayer = date(2026, 12, 18)
+        domingo = date(2026, 12, 20)
+        lunes_siguiente = date(2026, 12, 21)
+
+        sesiones_llm = [
+            {"fecha": viernes_ayer.strftime("%Y-%m-%d"), "tipo_sesion": "Z2 FatMax", "entorno": "Indoor", "duracion_minutos": 60, "nota_entrenador": "Ayer"},
+            {"fecha": sabado.strftime("%Y-%m-%d"), "tipo_sesion": "Sweet Spot Progresivo", "entorno": "Indoor", "duracion_minutos": 75, "nota_entrenador": "Primera"},
+            {"fecha": sabado.strftime("%Y-%m-%d"), "tipo_sesion": "Fondo Z2 + Durabilidad", "entorno": "Outdoor", "duracion_minutos": 180, "nota_entrenador": "Duplicada"},
+            {"fecha": domingo.strftime("%Y-%m-%d"), "tipo_sesion": "Base Aeróbica Z2 (FatMax)", "entorno": "Outdoor", "duracion_minutos": 150, "nota_entrenador": "Domingo"},
+            {"fecha": lunes_siguiente.strftime("%Y-%m-%d"), "tipo_sesion": "Rønnestad 30/15s", "entorno": "Indoor", "duracion_minutos": 60, "nota_entrenador": "Semana siguiente"},
+        ]
+        readiness_ok = {"score": 80, "veredicto": "TRAIN HARD", "ramp_rate": 2.0, "monotonia_foster": 1.2}
+        ctx = phys.calcular_contexto_carga_semanal(65.0, -3.0, readiness_ok, sabado + timedelta(days=90), "L=2h, M=2h, X=2h, J=2h, V=0h, S=5h, D=6h")
+        niveles = {"resistencia_z2": 5.0, "tempo_torque": 4.5, "sweet_spot": 5.0, "umbral_ftp": 5.0, "vo2max": 5.0, "durabilidad_kj": 5.0}
+
+        res, audit = phys.auditar_y_blindar_semana(
+            sesiones_raw=sesiones_llm,
+            ftp=300,
+            niveles=niveles,
+            readiness=readiness_ok,
+            contexto_carga=ctx,
+            disponibilidad_str="L=2h, M=2h, X=2h, J=2h, V=0h, S=5h, D=6h",
+            fecha_min=sabado,
+            fecha_max=domingo,
+        )
+        fechas_res = [r["fecha"] for r in res]
+        self.assertEqual(fechas_res, ["2026-12-19", "2026-12-20"])
+        self.assertTrue(any("fecha pasada" in a for a in audit))
+        self.assertTrue(any("excede el límite" in a for a in audit))
+        self.assertTrue(any("duplicada" in a for a in audit))
 
 
 if __name__ == "__main__":

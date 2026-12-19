@@ -524,7 +524,27 @@ export default function CalendarioScreen() {
 
     const weeklyZonesMin: Record<string, number> = { Z1: 0, Z2: 0, Z3: 0, Z4: 0, Z5: 0, Z6: 0, Z7: 0 };
 
-    const sesionesEnriquecidas = sesiones.map((s) => {
+    // Deduplicación defensiva por fecha (1 única sesión por día) y orden cronológico estricto
+    const porFechaMap = new Map<string, any>();
+    sesiones.forEach((s) => {
+      const clave = String(s.fecha || '');
+      if (!clave) return;
+      const prev = porFechaMap.get(clave);
+      if (!prev) {
+        porFechaMap.set(clave, s);
+      } else {
+        const sDone = s.estado === 'Completado' || Boolean(s.actividad_real);
+        const prevDone = prev.estado === 'Completado' || Boolean(prev.actividad_real);
+        if ((sDone && !prevDone) || (sDone === prevDone && Number(s.id || 0) > Number(prev.id || 0))) {
+          porFechaMap.set(clave, s);
+        }
+      }
+    });
+    const sesionesUnicas = Array.from(porFechaMap.values()).sort((a, b) =>
+      String(a.fecha || '').localeCompare(String(b.fecha || ''))
+    );
+
+    const sesionesEnriquecidas = sesionesUnicas.map((s) => {
       const m = calcularMetricasSesion(s, ftp);
       const isCompleted = s.estado === 'Completado' || Boolean(s.actividad_real);
 

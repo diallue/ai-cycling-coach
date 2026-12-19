@@ -1,10 +1,31 @@
 import math
+import os
 import re
 import statistics
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Dict, List, Optional, Tuple
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:
+    ZoneInfo = None  # type: ignore
 
 import scientific_references as refs
+
+
+def ahora_local() -> datetime:
+    """Devuelve la fecha/hora local del atleta (por defecto Europe/Madrid) como datetime naive consistente."""
+    tz_name = os.getenv("APP_TIMEZONE", "Europe/Madrid")
+    if ZoneInfo is not None:
+        try:
+            return datetime.now(ZoneInfo(tz_name)).replace(tzinfo=None)
+        except Exception:
+            pass
+    return datetime.now(timezone(timedelta(hours=1))).replace(tzinfo=None)
+
+
+def hoy_local() -> date:
+    """Devuelve la fecha local de hoy (evita desfases UTC de Render frente a España)."""
+    return ahora_local().date()
 
 
 # ============================================================================
@@ -414,7 +435,7 @@ def calcular_eficiencia_aerobica(actividades: list, ftp: int, peso: float = 70.0
     - Desacoplamiento aeróbico (Pw:Hr %) en salidas de resistencia Z2 (>75 min).
     - Durabilidad normalizada al peso corporal en kJ/kg (Maunder 2021; Mateo-March 2024).
     """
-    ahora = datetime.now()
+    ahora = ahora_local()
     ef_reciente: List[float] = []
     ef_previo: List[float] = []
     pw_hr_z2: List[float] = []
@@ -1308,7 +1329,7 @@ def calcular_contexto_carga_semanal(
     - Taper Fase 1 (8–14 días): reducción al 65–78% volumen manteniendo intensidad y frecuencia.
     - Taper Fase 2 (0–7 días): reducción exponencial al 42–58% volumen con Openers cortos.
     """
-    hoy = datetime.now().date()
+    hoy = hoy_local()
     dias_meta = (fecha_meta_a - hoy).days if fecha_meta_a else None
     es_taper_f2 = dias_meta is not None and 0 <= dias_meta <= 7
     es_taper_f1 = dias_meta is not None and 8 <= dias_meta <= 14
@@ -1375,18 +1396,28 @@ def auditar_y_blindar_semana(
     cp: Optional[int] = None,
     w_prime: Optional[int] = None,
     peso: float = 70.0,
+    fecha_min: Optional[date] = None,
+    fecha_max: Optional[date] = None,
 ) -> Tuple[List[dict], List[str]]:
     """
     Audita las sesiones propuestas por el LLM con guardrails fisiológicos deterministas:
+    0. Ventana temporal estricta [fecha_min .. fecha_max] (nunca días pasados ni semana siguiente por error)
+       y deduplicación estricta (máximo 1 sesión por fecha).
     1. Topes horarios L–D reales del usuario.
     2. Semáforo Readiness de hoy (Plews/Altini lnRMSSD 60d SWC + CV%).
-    3. Regla Seiler (2010): nunca 2–3 días duros seguidos ni superar cupo semanal.
+    3. Regla Seiler (2010): nunca 2 días duros seguidos ni superar cupo semanal.
     4. Regla Taper Exponencial (Bosquet et al., 2007) y Semana de Descarga.
     5. Generación exacta de bloques calibrados + validación bioenergética W'bal (Skiba/GoldenCheetah).
     6. Cálculo 1 Hz de NP (media móvil 30s), IF, TSS, kJ/kg, Nutrición (Jeukendrup/Podlogar) y Citas DOI.
     7. Techo seguro de TSS semanal (Ramp Rate controlado) y control de Monotonía (Foster 1998).
     """
-    hoy_str = datetime.now().strftime("%Y-%m-%d")
+    hoy_obj = hoy_local()
+    hoy_str = hoy_obj.strftime("%Y-%m-%d")
+    if fecha_min is None:
+        fecha_min = hoy_obj
+    if fecha_max is None:
+        fecha_max = hoy_obj + timedelta(days=(6 - hoy_obj.weekday()))
+
     disp_map = parsear_disponibilidad_diaria(disponibilidad_str)
     max_calidad = contexto_carga["max_dias_calidad"]
     es_taper = contexto_carga["es_taper"]
@@ -1394,9 +1425,40 @@ def auditar_y_blindar_semana(
     veredicto_hoy = readiness.get("veredicto", "TRAIN HARD")
     dec_z2 = (eficiencia or {}).get("desacoplamiento_z2_pct")
 
-    sesiones_ordenadas = sorted(sesiones_raw, key=lambda x: x.get("fecha", ""))
-    resultado: List[dict] = []
     auditoria: List[str] = []
+
+    # 0. Filtrado estricto de ventana temporal + deduplicación (máximo 1 sesión por día)
+    por_fecha: Dict[str, dict] = {}
+    for s in sesiones_raw or []:
+        f_raw = str(s.get("fecha") or "").strip()
+        if not f_raw:
+            continue
+        try:
+            f_obj = datetime.strptime(f_raw, "%Y-%m-%d").date()
+        except ValueError:
+            auditoria.append(f"'{f_raw}': fecha inválida descartada.")
+            continue
+
+        if f_obj < fecha_min:
+            auditoria.append(f"{f_raw}: descartada por ser fecha pasada (anterior a {fecha_min.strftime('%Y-%m-%d')}).")
+            continue
+        if f_obj > fecha_max:
+            auditoria.append(f"{f_raw}: descartada porque excede el límite de la semana activa (hasta {fecha_max.strftime('%Y-%m-%d')}).")
+            continue
+
+        if f_raw in por_fecha:
+            prev = por_fecha[f_raw]
+            prev_dur = int(prev.get("duracion_minutos") or 0)
+            curr_dur = int(s.get("duracion_minutos") or 0)
+            # Conservamos la sesión estructurada principal (no-descanso) o la más reciente válida
+            if curr_dur > 0 and (prev_dur == 0 or curr_dur >= prev_dur):
+                por_fecha[f_raw] = s
+            auditoria.append(f"{f_raw}: eliminada sesión duplicada para mantener un único entrenamiento por día.")
+        else:
+            por_fecha[f_raw] = s
+
+    sesiones_ordenadas = [por_fecha[k] for k in sorted(por_fecha.keys())]
+    resultado: List[dict] = []
 
     consecutivos_duros = 0
     total_duros = 0

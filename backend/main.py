@@ -128,6 +128,38 @@ def serializar_usuario(u: models.Usuario) -> dict:
     }
 
 
+def limpiar_duplicados_calendario(db: Session, usuario_id: Optional[int] = None) -> int:
+    """
+    Elimina filas duplicadas en `entrenamientos_programados` para el mismo (usuario_id, fecha_programada).
+    Conserva una única sesión por día (priorizando 'Completado' y, en empate, el ID más reciente).
+    """
+    q = db.query(models.EntrenamientoProgramado)
+    if usuario_id is not None:
+        q = q.filter(models.EntrenamientoProgramado.usuario_id == usuario_id)
+    filas = q.order_by(models.EntrenamientoProgramado.id.desc()).all()
+
+    vistos: Dict[tuple, models.EntrenamientoProgramado] = {}
+    a_borrar: List[models.EntrenamientoProgramado] = []
+    for fila in filas:
+        clave = (fila.usuario_id, fila.fecha_programada)
+        if clave not in vistos:
+            vistos[clave] = fila
+        else:
+            prev = vistos[clave]
+            # Si la fila actual está completada y la previa no, intercambiamos cuál conservamos
+            if fila.estado == "Completado" and prev.estado != "Completado":
+                a_borrar.append(prev)
+                vistos[clave] = fila
+            else:
+                a_borrar.append(fila)
+
+    for dup in a_borrar:
+        db.delete(dup)
+    if a_borrar:
+        db.commit()
+    return len(a_borrar)
+
+
 @app.on_event("startup")
 def asegurar_usuario_inicial():
     db = SessionLocal()
@@ -157,6 +189,7 @@ def asegurar_usuario_inicial():
             if not usuario_principal.intervals_api_key and DEFAULT_API_KEY:
                 usuario_principal.intervals_api_key = DEFAULT_API_KEY
             db.commit()
+        limpiar_duplicados_calendario(db)
         sincronizar_secuencias()
     except Exception as e:
         print(f"Nota sobre el usuario inicial: {e}")
@@ -268,7 +301,7 @@ def credenciales_intervals(usuario: models.Usuario):
 
 def _obtener_tss_diarios_7d(db: Session, usuario_id: int) -> List[float]:
     """Construye la serie diaria de TSS de los últimos 7 días (incluyendo 0 en días de descanso) para Foster (1998)."""
-    hoy = datetime.now().date()
+    hoy = phys.hoy_local()
     hace_7d = datetime.combine(hoy - timedelta(days=6), datetime.min.time())
     acts_7d = db.query(models.Activity).filter(
         models.Activity.usuario_id == usuario_id,
@@ -285,7 +318,7 @@ def _obtener_tss_diarios_7d(db: Session, usuario_id: int) -> List[float]:
 
 def obtener_telemetria_intervals_en_vivo(db: Session, usuario: models.Usuario, forzar: bool = False):
     """Consulta perfil, 60 días de Wellness y curva MMP 42d en Intervals.icu para Plews/Altini + CP/W' + Foster + PMC."""
-    ahora = datetime.now()
+    ahora = phys.ahora_local()
     uid = usuario.id
     cache_usr = _TELEMETRIA_CACHE.get(uid)
     if (
@@ -1058,6 +1091,7 @@ async def sync_activities(
                 auto_completed_sessions += 1
 
     db.commit()
+    limpiar_duplicados_calendario(db, usuario.id)
     obtener_telemetria_intervals_en_vivo(db, usuario, forzar=True)
 
     return {
@@ -1196,10 +1230,15 @@ def checkin_diario_adaptativo(
 ):
     try:
         sincronizar_secuencias()
+        hoy_l = phys.hoy_local()
         fecha_obj = (
             datetime.strptime(payload.fecha.strip(), "%Y-%m-%d").date()
-            if payload.fecha else datetime.now().date()
+            if payload.fecha else hoy_l
         )
+        if fecha_obj < hoy_l:
+            fecha_obj = hoy_l
+
+        limpiar_duplicados_calendario(db, usuario.id)
         telemetria = obtener_telemetria_intervals_en_vivo(db, usuario)
         niveles = calcular_niveles_progresion(db, usuario.id, telemetria["ftp"], peso=telemetria["peso"])
         readiness = telemetria["readiness"]
@@ -1212,10 +1251,14 @@ def checkin_diario_adaptativo(
             models.Objetivo.activo == True
         ).order_by(models.Objetivo.prioridad.asc()).first()
 
-        sesion_db = db.query(models.EntrenamientoProgramado).filter(
+        existentes_dia = db.query(models.EntrenamientoProgramado).filter(
             models.EntrenamientoProgramado.usuario_id == usuario.id,
             models.EntrenamientoProgramado.fecha_programada == fecha_obj
-        ).first()
+        ).order_by(models.EntrenamientoProgramado.id.desc()).all()
+
+        sesion_db = existentes_dia[0] if existentes_dia else None
+        for extra_dup in existentes_dia[1:]:
+            db.delete(extra_dup)
 
         if not sesion_db:
             sesion_db = models.EntrenamientoProgramado(
@@ -1286,9 +1329,24 @@ def chat_entrenador(
 ):
     try:
         sincronizar_secuencias()
-        hoy_dt = datetime.now()
+        hoy_dt = phys.ahora_local()
         hoy_date = hoy_dt.date()
         uid = usuario.id
+
+        # Ventana temporal estricta: por defecto SOLO desde HOY hasta el DOMINGO de esta semana.
+        # Solo planifica la semana siguiente si el usuario lo solicita explícitamente.
+        txt_usr_lower = (mensaje.texto or "").lower()
+        pide_proxima_semana = any(
+            k in txt_usr_lower
+            for k in ["semana que viene", "próxima semana", "proxima semana", "siguiente semana", "próximo lunes", "proximo lunes"]
+        )
+        domingo_esta_semana = hoy_date + timedelta(days=(6 - hoy_date.weekday()))
+        if pide_proxima_semana:
+            fecha_min_plan = domingo_esta_semana + timedelta(days=1)
+            fecha_max_plan = fecha_min_plan + timedelta(days=6)
+        else:
+            fecha_min_plan = hoy_date
+            fecha_max_plan = domingo_esta_semana
 
         telemetria = obtener_telemetria_intervals_en_vivo(db, usuario)
         ftp_actual = telemetria["ftp"]
@@ -1364,7 +1422,8 @@ def chat_entrenador(
 
         sesiones_proximas = db.query(models.EntrenamientoProgramado).filter(
             models.EntrenamientoProgramado.usuario_id == uid,
-            models.EntrenamientoProgramado.fecha_programada >= hoy_date
+            models.EntrenamientoProgramado.fecha_programada >= hoy_date,
+            models.EntrenamientoProgramado.fecha_programada <= fecha_max_plan
         ).order_by(models.EntrenamientoProgramado.fecha_programada.asc()).limit(7).all()
 
         def estructurar_macrociclo(
@@ -1487,24 +1546,47 @@ def chat_entrenador(
                     cp=cp_actual,
                     w_prime=w_prime_actual,
                     peso=peso_actual,
+                    fecha_min=fecha_min_plan,
+                    fecha_max=fecha_max_plan,
                 )
 
+                # Limpiar posibles duplicados previos en BD y sesiones pasadas no completadas de esta semana
+                limpiar_duplicados_calendario(db, uid)
+                inicio_sem_actual = hoy_date - timedelta(days=hoy_date.weekday())
+                if not pide_proxima_semana:
+                    db.query(models.EntrenamientoProgramado).filter(
+                        models.EntrenamientoProgramado.usuario_id == uid,
+                        models.EntrenamientoProgramado.fecha_programada >= inicio_sem_actual,
+                        models.EntrenamientoProgramado.fecha_programada < hoy_date,
+                        models.EntrenamientoProgramado.estado != "Completado",
+                        models.EntrenamientoProgramado.actividad_completada_id.is_(None),
+                    ).delete(synchronize_session=False)
+
                 resumen_guardado = []
+                fechas_procesadas = set()
                 for s in sesiones_blindadas:
                     fecha_obj = s["fecha_obj"]
-                    sesion_db = db.query(models.EntrenamientoProgramado).filter(
+                    if fecha_obj in fechas_procesadas:
+                        continue
+                    fechas_procesadas.add(fecha_obj)
+
+                    existentes = db.query(models.EntrenamientoProgramado).filter(
                         models.EntrenamientoProgramado.usuario_id == uid,
                         models.EntrenamientoProgramado.fecha_programada == fecha_obj
-                    ).first()
-                    if not sesion_db:
+                    ).order_by(models.EntrenamientoProgramado.id.desc()).all()
+
+                    if existentes:
+                        sesion_db = existentes[0]
+                        sesion_db.objetivo_id = obj.id
+                        for extra_dup in existentes[1:]:
+                            db.delete(extra_dup)
+                    else:
                         sesion_db = models.EntrenamientoProgramado(
                             usuario_id=uid,
                             objetivo_id=obj.id,
                             fecha_programada=fecha_obj
                         )
                         db.add(sesion_db)
-                    else:
-                        sesion_db.objetivo_id = obj.id
 
                     sesion_db.tipo_sesion = s["tipo_sesion"]
                     sesion_db.entorno = s["entorno"]
@@ -1604,8 +1686,8 @@ def chat_entrenador(
             }
         ]
 
-        dias_hasta_domingo = 6 - hoy_dt.weekday()
-        fechas_validas = [hoy_dt + timedelta(days=i) for i in range(dias_hasta_domingo + 1)]
+        num_dias_plan = (fecha_max_plan - fecha_min_plan).days + 1
+        fechas_validas = [fecha_min_plan + timedelta(days=i) for i in range(num_dias_plan)]
         fechas_validas_str = ", ".join(f"{d.strftime('%Y-%m-%d')} ({nombre_dia(d)})" for d in fechas_validas)
 
         txt_objetivos = (
@@ -1650,7 +1732,7 @@ def chat_entrenador(
             f"- {txt_bloque_hoy}\n"
             f"- Agenda actual: {txt_sesiones_bd}\n\n"
             "REGLAS DE EJECUCIÓN:\n"
-            f"1. Para programar esta semana, usa las fechas válidas desde hoy hasta el domingo: [{fechas_validas_str}].\n"
+            f"1. OBLIGATORIO: genera EXACTAMENTE UNA sesión por día y ÚNICAMENTE para estas fechas válidas: [{fechas_validas_str}]. PROHIBIDO incluir días pasados (ayer o antes), días fuera de ese rango (como el lunes siguiente si no se pidió) o dos sesiones en la misma fecha.\n"
             "2. En 'actualizar_calendario', indica un 'tipo_sesion' científico exacto ('Seiler 4x8m VO2max', 'Rønnestad 30/15s', 'Over-Unders Umbral', 'Sweet Spot Progresivo', 'Torque 65rpm', 'Fondo Z2 + Durabilidad', 'Z2 FatMax', 'Z1 Regenerativo', 'Descanso'). El motor de Python generará los bloques calibrados, validará W'bal y calculará NP (30s) y TSS exactos.\n"
             "3. Cuando recomiendes fuerza en bici (baja cadencia), menciona honestamente el hallazgo de Hansen & Rønnestad (2017) y sugiere complementar con 2×/sem de fuerza pesada fuera de la bici (Rønnestad & Mujika 2014).\n"
             "4. Cita siempre el autor y año real de los estudios anteriores cuando justifiques entrenamientos, cargas o nutrición. Nunca inventes papers.\n"
@@ -1988,8 +2070,9 @@ def get_calendario(
     db: Session = Depends(get_db)
 ):
     try:
-        hoy = datetime.now().date()
+        hoy = phys.hoy_local()
         uid = usuario.id
+        limpiar_duplicados_calendario(db, uid)
         telemetria = obtener_telemetria_intervals_en_vivo(db, usuario)
         readiness = telemetria["readiness"]
         niveles = calcular_niveles_progresion(db, uid, telemetria["ftp"], peso=telemetria["peso"])
@@ -2054,12 +2137,17 @@ def get_calendario(
             fase_activa_info = fases_formateadas[0]
 
         inicio_semana = hoy - timedelta(days=hoy.weekday())
+        fin_semana = inicio_semana + timedelta(days=6)
         sesiones = db.query(models.EntrenamientoProgramado).filter(
             models.EntrenamientoProgramado.usuario_id == uid,
-            models.EntrenamientoProgramado.fecha_programada >= inicio_semana
-        ).order_by(models.EntrenamientoProgramado.fecha_programada.asc()).limit(14).all()
+            models.EntrenamientoProgramado.fecha_programada >= inicio_semana,
+            models.EntrenamientoProgramado.fecha_programada <= fin_semana
+        ).order_by(
+            models.EntrenamientoProgramado.fecha_programada.asc(),
+            models.EntrenamientoProgramado.id.desc()
+        ).all()
 
-        hace_45d = datetime.now() - timedelta(days=45)
+        hace_45d = phys.ahora_local() - timedelta(days=45)
         acts_recientes = db.query(models.Activity).filter(
             models.Activity.usuario_id == uid,
             models.Activity.start_date_local >= hace_45d
@@ -2127,11 +2215,20 @@ def get_calendario(
         )
 
         sesiones_salida = []
+        fechas_emitidas = set()
         hubo_autopoblado = False
         for s in sesiones:
             f_str = s.fecha_programada.strftime("%Y-%m-%d")
+            if f_str in fechas_emitidas:
+                continue
             act_asociada = mapa_actividades_por_fecha.get(f_str)
             estado_final = "Completado" if (s.estado == "Completado" or act_asociada) else s.estado
+
+            # No mostrar sesiones pasadas (anteriores a hoy) que nunca se completaron ni tienen actividad real
+            if s.fecha_programada < hoy and estado_final != "Completado":
+                continue
+
+            fechas_emitidas.add(f_str)
             tss_real_final = getattr(s, "tss_real", None) or (act_asociada["tss"] if act_asociada else None)
 
             est_cargada = cargar_estructura(getattr(s, "estructura", None))
