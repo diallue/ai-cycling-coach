@@ -26,27 +26,36 @@ interface Mensaje {
 const MENSAJE_BIENVENIDA: Mensaje = {
   rol: 'ia',
   texto:
-    '¡Hola! Soy tu **Director Deportivo y Fisiólogo Jefe** de VeloCoach Pro. Cada entrenamiento, proyección PMC y consejo está validado con algoritmos open-source (**GoldenCheetah W\'bal & NP 30s**) y estudios revisados por pares (**Seiler, Rønnestad, Plews, Foster, Bosquet, Maunder, Jeukendrup**).\n\nPregúntame cualquier duda (no tocaré tu calendario) o pídeme explícitamente que planifique o adapte tu semana.',
+    '¡Hola! Soy tu **Director Deportivo** de VeloCoach Pro.\n\nPregúntame cualquier duda sobre tus entrenos, fatiga o nutrición sin miedo a que toque tu calendario, o pídeme directamente que planifique o adapte tu semana.',
 };
 
 const QUICK_PROMPTS = [
-  '🗺️ Estructúrame el plan por bloques para mi objetivo',
-  '🗓️ Planifícame la semana según mi bloque activo',
-  '🔬 Audita científicamente mi estado actual (PI, W\'bal, Foster y estudios)',
-  '🦵 Hoy siento las piernas cargadas, adapta mi sesión de hoy',
-  '🍼 ¿Qué estrategia de carbohidratos y sodio sigo el fin de semana?',
+  '🗓️ Planifícame la semana',
+  '📊 ¿Cómo estoy de forma esta semana?',
+  '🦵 Piernas cargadas, adapta mi sesión de hoy',
+  '🍼 Nutrición para mi salida larga',
+  '🗺️ Estructura mi temporada por bloques',
 ];
 
 // ============================================================================
-// MOTOR RENDERIZADOR DE MARKDOWN Y TABLAS PARA EL CHATBOT
+// MOTOR RENDERIZADOR DE TEXTO LIMPIO PARA MÓVIL (SIN TABLAS INCÓMODAS)
 // ============================================================================
-function renderInlineBold(texto: string, baseStyle: any, boldColor = '#fbbf24') {
-  const partes = texto.split(/(\*\*.*?\*\*)/g);
+function renderInlineText(texto: string, baseStyle: any, boldColor = '#fbbf24') {
+  // Limpia backticks de código y soporta **negrita** y *cursiva*
+  const limpio = texto.replace(/`([^`]+)`/g, '$1');
+  const partes = limpio.split(/(\*\*.*?\*\*|\*[^*\n]+?\*)/g);
   return partes.map((parte, idx) => {
-    if (parte.startsWith('**') && parte.endsWith('**')) {
+    if (parte.startsWith('**') && parte.endsWith('**') && parte.length > 4) {
       return (
         <Text key={idx} style={[baseStyle, { fontWeight: '800', color: boldColor }]}>
           {parte.slice(2, -2)}
+        </Text>
+      );
+    }
+    if (parte.startsWith('*') && parte.endsWith('*') && parte.length > 2) {
+      return (
+        <Text key={idx} style={[baseStyle, { fontStyle: 'italic', color: '#cbd5e1' }]}>
+          {parte.slice(1, -1)}
         </Text>
       );
     }
@@ -66,12 +75,11 @@ function RenderMarkdownMessage({ content }: { content: string }) {
   while (i < lineas.length) {
     const linea = lineas[i].trim();
 
-    // 1. Detectar y agrupar Tablas Markdown (| Col1 | Col2 |)
+    // 1. Si llegara alguna tabla Markdown, la convertimos en tarjetas apiladas legibles en móvil
     if (linea.startsWith('|') && linea.endsWith('|')) {
       const filasTabla: string[][] = [];
       while (i < lineas.length && lineas[i].trim().startsWith('|')) {
         const filaRaw = lineas[i].trim();
-        // Ignorar la línea separadora |---|---|
         if (!/^\|[\s\-:|]+\|$/.test(filaRaw)) {
           const celdas = filaRaw
             .split('|')
@@ -82,74 +90,51 @@ function RenderMarkdownMessage({ content }: { content: string }) {
         i++;
       }
 
-      if (filasTabla.length > 0) {
-        const cabecera = filasTabla[0];
+      if (filasTabla.length > 1) {
+        const cabecera = filasTabla[0].map((c) => c.replace(/\*\*/g, ''));
         const cuerpo = filasTabla.slice(1);
         elementos.push(
-          <ScrollView
-            key={`table-${i}`}
-            horizontal
-            showsHorizontalScrollIndicator
-            style={styles.mdTableWrapper}
-          >
-            <View style={styles.mdTable}>
-              {/* Cabecera de la tabla */}
-              <View style={styles.mdTableHeaderRow}>
-                {cabecera.map((col, cIdx) => (
-                  <View
-                    key={cIdx}
-                    style={[
-                      styles.mdTableCell,
-                      cIdx === cabecera.length - 1 ? { width: 170 } : { width: 105 },
-                    ]}
-                  >
-                    <Text style={styles.mdTableHeaderText}>
-                      {col.replace(/\*\*/g, '')}
-                    </Text>
-                  </View>
-                ))}
+          <View key={`cards-${i}`} style={{ gap: 8, marginVertical: 8 }}>
+            {cuerpo.map((fila, rIdx) => (
+              <View key={rIdx} style={styles.mdRowCard}>
+                <Text style={styles.mdRowCardTitle}>
+                  {renderInlineText(fila[0] || '', styles.mdRowCardTitle, '#34d399')}
+                </Text>
+                <Text style={styles.mdRowCardBody}>
+                  {fila
+                    .slice(1)
+                    .map((val, cIdx) => {
+                      const colName = cabecera[cIdx + 1];
+                      const cleanVal = val.replace(/\*\*/g, '');
+                      return colName ? `${colName}: ${cleanVal}` : cleanVal;
+                    })
+                    .join(' · ')}
+                </Text>
               </View>
-              {/* Filas de la tabla */}
-              {cuerpo.map((fila, rIdx) => (
-                <View
-                  key={rIdx}
-                  style={[
-                    styles.mdTableRow,
-                    rIdx % 2 === 1 && { backgroundColor: 'rgba(15,23,42,0.6)' },
-                  ]}
-                >
-                  {fila.map((celda, cIdx) => (
-                    <View
-                      key={cIdx}
-                      style={[
-                        styles.mdTableCell,
-                        cIdx === fila.length - 1 ? { width: 170 } : { width: 105 },
-                      ]}
-                    >
-                      <Text style={styles.mdTableCellText}>
-                        {renderInlineBold(celda, styles.mdTableCellText, '#34d399')}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              ))}
-            </View>
-          </ScrollView>
+            ))}
+          </View>
         );
       }
       continue;
     }
 
-    // 2. Saltos de línea vacíos
-    if (linea === '') {
-      elementos.push(<View key={`space-${i}`} style={{ height: 6 }} />);
+    // 2. Separadores horizontales ---
+    if (/^[-_*]{3,}$/.test(linea)) {
+      elementos.push(<View key={`hr-${i}`} style={styles.mdDivider} />);
       i++;
       continue;
     }
 
-    // 3. Títulos ### o ##
-    if (linea.startsWith('### ') || linea.startsWith('## ')) {
-      const tituloLimpio = linea.replace(/^#{2,3}\s+/, '');
+    // 3. Saltos de línea vacíos (respiración entre párrafos)
+    if (linea === '') {
+      elementos.push(<View key={`space-${i}`} style={{ height: 8 }} />);
+      i++;
+      continue;
+    }
+
+    // 4. Títulos ### o ##
+    if (linea.startsWith('### ') || linea.startsWith('## ') || linea.startsWith('# ')) {
+      const tituloLimpio = linea.replace(/^#{1,3}\s+/, '').replace(/\*\*/g, '');
       elementos.push(
         <View key={`h3-${i}`} style={styles.mdHeaderBox}>
           <Text style={styles.mdHeaderText}>{tituloLimpio}</Text>
@@ -159,14 +144,14 @@ function RenderMarkdownMessage({ content }: { content: string }) {
       continue;
     }
 
-    // 4. Viñetas (- texto o * texto)
-    if (linea.startsWith('- ') || linea.startsWith('* ')) {
-      const textoViñeta = linea.slice(2);
+    // 5. Listas numeradas (1. texto)
+    const numMatch = linea.match(/^(\d+)\.\s+(.*)$/);
+    if (numMatch) {
       elementos.push(
-        <View key={`li-${i}`} style={styles.mdBulletRow}>
-          <Text style={styles.mdBulletDot}>•</Text>
+        <View key={`ol-${i}`} style={styles.mdBulletRow}>
+          <Text style={styles.mdNumberDot}>{numMatch[1]}.</Text>
           <Text style={[styles.msgIaText, { flex: 1 }]}>
-            {renderInlineBold(textoViñeta, styles.msgIaText, '#fbbf24')}
+            {renderInlineText(numMatch[2], styles.msgIaText, '#fbbf24')}
           </Text>
         </View>
       );
@@ -174,10 +159,25 @@ function RenderMarkdownMessage({ content }: { content: string }) {
       continue;
     }
 
-    // 5. Párrafo normal con soporte para **negritas**
+    // 6. Viñetas (- texto o * texto)
+    if (linea.startsWith('- ') || linea.startsWith('* ') || linea.startsWith('• ')) {
+      const textoViñeta = linea.slice(2);
+      elementos.push(
+        <View key={`li-${i}`} style={styles.mdBulletRow}>
+          <Text style={styles.mdBulletDot}>•</Text>
+          <Text style={[styles.msgIaText, { flex: 1 }]}>
+            {renderInlineText(textoViñeta, styles.msgIaText, '#fbbf24')}
+          </Text>
+        </View>
+      );
+      i++;
+      continue;
+    }
+
+    // 7. Párrafo normal con soporte para **negritas** y *cursiva*
     elementos.push(
-      <Text key={`p-${i}`} style={[styles.msgIaText, { marginBottom: 3 }]}>
-        {renderInlineBold(linea, styles.msgIaText, '#34d399')}
+      <Text key={`p-${i}`} style={[styles.msgIaText, { marginBottom: 6 }]}>
+        {renderInlineText(linea, styles.msgIaText, '#34d399')}
       </Text>
     );
     i++;
@@ -276,7 +276,7 @@ export default function ChatCoachScreen() {
             </View>
           </View>
           <Text style={styles.headerSub} numberOfLines={1}>
-            Motor Científico: CP/W&apos; • W&apos;bal • Seiler/Treff • Plews HRV • Foster
+            Tu entrenador conectado a tus datos en vivo
           </Text>
         </View>
         <TouchableOpacity style={styles.resetBtn} onPress={reiniciarChat} disabled={enviando}>
@@ -502,10 +502,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderTopLeftRadius: 4,
   },
-  msgUserText: { color: '#020617', fontSize: 13, fontWeight: '700', lineHeight: 19 },
-  msgIaText: { color: '#e2e8f0', fontSize: 13, lineHeight: 20 },
+  msgUserText: { color: '#020617', fontSize: 13.5, fontWeight: '700', lineHeight: 20 },
+  msgIaText: { color: '#e2e8f0', fontSize: 13.5, lineHeight: 21 },
 
-  // Estilos Markdown y Tablas Nativas
+  // Estilos Markdown limpios para móvil
   mdHeaderBox: {
     backgroundColor: 'rgba(16,185,129,0.12)',
     borderLeftWidth: 3,
@@ -513,18 +513,30 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 6,
-    marginTop: 8,
-    marginBottom: 6,
+    marginTop: 10,
+    marginBottom: 8,
   },
   mdHeaderText: { fontSize: 14, fontWeight: '900', color: '#ffffff' },
   mdBulletRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 6,
-    marginBottom: 4,
+    gap: 7,
+    marginBottom: 6,
     paddingLeft: 2,
   },
-  mdBulletDot: { color: '#10b981', fontSize: 14, fontWeight: '900', lineHeight: 20 },
+  mdBulletDot: { color: '#10b981', fontSize: 14, fontWeight: '900', lineHeight: 21 },
+  mdNumberDot: { color: '#38bdf8', fontSize: 13, fontWeight: '900', lineHeight: 21, minWidth: 18 },
+  mdDivider: { height: 1, backgroundColor: '#1e293b', marginVertical: 10 },
+  mdRowCard: {
+    backgroundColor: '#020617',
+    borderColor: '#1e293b',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+  },
+  mdRowCardTitle: { fontSize: 13, fontWeight: '900', color: '#34d399', marginBottom: 3 },
+  mdRowCardBody: { fontSize: 12, color: '#cbd5e1', lineHeight: 18 },
   mdTableWrapper: {
     marginVertical: 8,
     borderRadius: 10,

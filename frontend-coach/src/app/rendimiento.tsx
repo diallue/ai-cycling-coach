@@ -118,13 +118,20 @@ export default function RendimientoScreen() {
       : { label: 'Riesgo de Sobreentrenamiento', color: '#ef4444' };
 
   const NIVELES_ITEMS = [
-    { label: 'Resistencia Z2 / FatMax (<LT1)', val: niveles.resistencia_z2, color: '#38bdf8' },
+    { label: 'Resistencia Z2 / Base Aeróbica', val: niveles.resistencia_z2, color: '#38bdf8' },
     { label: 'Fuerza-Resistencia / Torque', val: niveles.tempo_torque, color: '#10b981' },
     { label: 'Sweet Spot (88-94% FTP)', val: niveles.sweet_spot, color: '#84cc16' },
-    { label: 'Umbral de Lactato (MLSS / FTP)', val: niveles.umbral_ftp, color: '#f59e0b' },
+    { label: 'Umbral de Lactato (FTP)', val: niveles.umbral_ftp, color: '#f59e0b' },
     { label: 'Capacidad Aeróbica (VO2max)', val: niveles.vo2max, color: '#f97316' },
-    { label: 'Durabilidad (kJ/kg — Maunder 2021)', val: niveles.durabilidad_kj, color: '#a855f7' },
+    { label: 'Durabilidad en Fondo (kJ/kg)', val: niveles.durabilidad_kj, color: '#a855f7' },
   ];
+
+  const veredictoEs =
+    readiness.veredicto === 'TRAIN HARD'
+      ? 'LISTO'
+      : readiness.veredicto === 'TRAIN MODERATE'
+      ? 'MODERADO'
+      : 'RECUPERAR';
 
   const piVal = niveles?.distribucion?.polarization_index;
 
@@ -139,8 +146,8 @@ export default function RendimientoScreen() {
         {/* CABECERA */}
         <View style={styles.headerRow}>
           <View>
-            <Text style={styles.eyebrow}>SCIENTIFIC PERFORMANCE LAB</Text>
-            <Text style={styles.headerTitle}>Fisiología y Evidencia</Text>
+            <Text style={styles.eyebrow}>LABORATORIO DE RENDIMIENTO</Text>
+            <Text style={styles.headerTitle}>Tu Fisiología</Text>
           </View>
           <TouchableOpacity style={styles.syncBtn} onPress={sincronizarConIntervals} disabled={sincronizando}>
             {sincronizando ? (
@@ -200,58 +207,56 @@ export default function RendimientoScreen() {
           </View>
         </View>
 
-        {/* TARJETA READINESS AUTONÓMICO (PLEWS 2013 + FOSTER 1998 + IMPELLIZZERI 2020) */}
+        {/* TARJETA READINESS Y CARGA */}
         <View style={[styles.zonesCard, { borderColor: readiness.color || '#1e293b' }]}>
           <View style={styles.cardHeaderInline}>
             <Ionicons name="pulse" size={18} color={readiness.color || '#10b981'} />
-            <Text style={styles.cardTitle}>Readiness Autonómico &amp; Carga</Text>
+            <Text style={styles.cardTitle}>Recuperación y Carga</Text>
             <View style={[styles.miniPill, { borderColor: readiness.color || '#10b981', marginLeft: 'auto' }]}>
               <Text style={[styles.miniPillText, { color: readiness.color || '#10b981' }]}>
-                {readiness.veredicto || 'TRAIN HARD'} ({readiness.score ?? 78}%)
+                {veredictoEs} ({readiness.score ?? 78}%)
               </Text>
             </View>
           </View>
-          <Text style={styles.zonesSubtitle}>{readiness.estado_autonomico || 'Sistema nervioso evaluado por PMC + Foster.'}</Text>
+          <Text style={styles.zonesSubtitle}>{readiness.estado_autonomico || 'Estado evaluado con tus métricas recientes.'}</Text>
 
           <View style={styles.scienceGrid}>
             <View style={styles.scienceBox}>
-              <Text style={styles.scienceLabel}>HRV 7d / 60d (Plews)</Text>
+              <Text style={styles.scienceLabel}>HRV (7d vs media)</Text>
               <Text style={styles.scienceVal}>
-                {readiness.hrv_7d ? `${readiness.hrv_7d} / ${readiness.hrv_60d} ms` : 'Sin HRV'}
+                {readiness.hrv_7d ? `${readiness.hrv_7d} / ${readiness.hrv_60d} ms` : 'Sin datos'}
               </Text>
               <Text style={styles.scienceHint}>
                 {readiness.hrv_cv_7d_pct !== null && readiness.hrv_cv_7d_pct !== undefined
-                  ? `CV 7d: ${readiness.hrv_cv_7d_pct}% (Z=${readiness.hrv_zscore ?? 0})`
-                  : 'SWC ±0.5 SD (60d)'}
+                  ? `Estabilidad CV: ${readiness.hrv_cv_7d_pct}%`
+                  : 'Tendencia de 60 días'}
               </Text>
             </View>
 
             <View style={styles.scienceBox}>
-              <Text style={styles.scienceLabel}>Monotonía (Foster 1998)</Text>
+              <Text style={styles.scienceLabel}>Variedad de carga</Text>
               <Text style={[styles.scienceVal, (readiness.monotonia_foster || 0) > 2.0 && { color: '#f43f5e' }]}>
                 {readiness.monotonia_foster !== null && readiness.monotonia_foster !== undefined
                   ? `${readiness.monotonia_foster}`
                   : 'N/A'}
               </Text>
-              <Text style={styles.scienceHint}>
-                {readiness.strain_foster ? `Strain: ${readiness.strain_foster} (óptimo ≤2.0)` : 'Contraste duro/suave'}
-              </Text>
+              <Text style={styles.scienceHint}>Óptimo ≤ 2.0 (contraste)</Text>
             </View>
 
             <View style={styles.scienceBox}>
-              <Text style={styles.scienceLabel}>FC Reposo &amp; Sueño</Text>
+              <Text style={styles.scienceLabel}>FC Reposo y Sueño</Text>
               <Text style={styles.scienceVal}>
                 {stats?.resting_hr ? `${stats.resting_hr} bpm` : '—'} • {stats?.sleep_hours ? `${stats.sleep_hours}h` : '—'}
               </Text>
               <Text style={styles.scienceHint}>
-                {readiness.rhr_60d ? `Base 60d: ${readiness.rhr_60d} bpm` : 'Wellness Intervals.icu'}
+                {readiness.rhr_60d ? `Media 60d: ${readiness.rhr_60d} bpm` : 'Datos Intervals.icu'}
               </Text>
             </View>
 
             <View style={styles.scienceBox}>
-              <Text style={styles.scienceLabel}>Ratio ATL/CTL*</Text>
+              <Text style={styles.scienceLabel}>Ratio Aguda / Crónica</Text>
               <Text style={styles.scienceVal}>{readiness.acwr ?? '1.00'}</Text>
-              <Text style={styles.scienceHint}>*Contexto (Impellizzeri 2020)</Text>
+              <Text style={styles.scienceHint}>Referencia de ritmo semanal</Text>
             </View>
           </View>
         </View>
@@ -305,19 +310,18 @@ export default function RendimientoScreen() {
           </Text>
         </View>
 
-        {/* NIVELES DE PROGRESIÓN + POLARIZATION-INDEX (SEILER 2010 / TREFF 2019) */}
+        {/* NIVELES DE PROGRESIÓN + DISTRIBUCIÓN DE INTENSIDAD */}
         <View style={styles.zonesCard}>
           <View style={styles.cardHeaderInline}>
             <Ionicons name="cellular" size={18} color="#10b981" />
-            <Text style={styles.cardTitle}>Progresión &amp; TID (Seiler / Treff 2019)</Text>
+            <Text style={styles.cardTitle}>Niveles y Reparto de Intensidad</Text>
           </View>
           <Text style={styles.zonesSubtitle}>
-            Modelo:{' '}
+            Perfil:{' '}
             <Text style={{ color: '#38bdf8', fontWeight: '800' }}>{niveles?.distribucion?.modelo}</Text> •{' '}
-            {niveles?.distribucion?.z1_z2_pct}% Z1 / {niveles?.distribucion?.z3_z4_pct}% Z2 /{' '}
-            {niveles?.distribucion?.z5_pct}% Z3
-            {piVal !== undefined && piVal !== null ? ` • PI = ${piVal} a.U. (>2.0 = Polarizado)` : ''}.{'\n'}
-            <Text style={{ color: '#64748b', fontSize: 10 }}>Fuente: {niveles?.distribucion?.fuente_tid || 'Últimos 42 días'}</Text>
+            {niveles?.distribucion?.z1_z2_pct}% suave / {niveles?.distribucion?.z3_z4_pct}% medio /{' '}
+            {niveles?.distribucion?.z5_pct}% alto
+            {piVal !== undefined && piVal !== null ? ` (Índice ${piVal})` : ''}.
           </Text>
 
           {NIVELES_ITEMS.map((item) => (
@@ -343,7 +347,7 @@ export default function RendimientoScreen() {
         {/* GRÁFICA PMC */}
         <View style={styles.chartCard}>
           <View style={styles.chartHeader}>
-            <Text style={styles.cardTitle}>Curva Banister / Coggan (PMC 30d)</Text>
+            <Text style={styles.cardTitle}>Evolución de Forma y Fatiga (30 días)</Text>
             <View style={styles.legendRow}>
               <View style={styles.legendItem}>
                 <View style={[styles.legendDot, { backgroundColor: '#38bdf8' }]} />
@@ -425,12 +429,12 @@ export default function RendimientoScreen() {
         <View style={styles.aiCard}>
           <View style={styles.cardHeaderInline}>
             <Ionicons name="analytics" size={18} color="#10b981" />
-            <Text style={[styles.cardTitle, { color: '#10b981' }]}>Diagnóstico Fisiológico Basado en Evidencia</Text>
+            <Text style={[styles.cardTitle, { color: '#10b981' }]}>Resumen del Entrenador</Text>
           </View>
           <Text style={styles.aiText}>{stats?.explicacion_ia || 'Sin análisis disponible.'}</Text>
         </View>
 
-        {/* BIBLIOGRAFÍA CIENTÍFICA VERIFICADA (DOIs CLICABLES) */}
+        {/* BIBLIOGRAFÍA CIENTÍFICA OPCIONAL (PLEGADA POR DEFECTO) */}
         {referencias.length > 0 && (
           <View style={[styles.zonesCard, { marginTop: 14, borderColor: '#1e3a5f' }]}>
             <TouchableOpacity
@@ -439,37 +443,36 @@ export default function RendimientoScreen() {
             >
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
                 <Ionicons name="book" size={18} color="#38bdf8" />
-                <Text style={styles.cardTitle}>Base Científica y DOIs ({referencias.length} estudios)</Text>
+                <Text style={styles.cardTitle}>Metodología y estudios ({referencias.length})</Text>
               </View>
               <Text style={{ color: '#38bdf8', fontSize: 12, fontWeight: '800' }}>
-                {mostrarBibliografia ? 'Ocultar ▴' : 'Ver DOIs ▾'}
+                {mostrarBibliografia ? 'Ocultar ▴' : 'Consultar ▾'}
               </Text>
             </TouchableOpacity>
 
-            <Text style={[styles.zonesSubtitle, { marginTop: 6, marginBottom: mostrarBibliografia ? 10 : 0 }]}>
-              Algoritmos validados de GoldenCheetah (W&apos;bal diferencial, NP 30s, Banister PMC) y estudios revisados por pares que gobiernan tus planes.
-            </Text>
-
-            {mostrarBibliografia &&
-              referencias.map((ref) => (
-                <TouchableOpacity
-                  key={ref.id}
-                  style={styles.refCard}
-                  onPress={() => ref.url && Linking.openURL(ref.url)}
-                >
-                  <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <Text style={styles.refAuthors} numberOfLines={1}>
-                      {ref.autores} ({ref.anio})
-                    </Text>
-                    <View style={styles.gradeBadge}>
-                      <Text style={styles.gradeBadgeText}>{ref.evidencia}</Text>
+            {mostrarBibliografia && (
+              <View style={{ marginTop: 10 }}>
+                {referencias.map((ref) => (
+                  <TouchableOpacity
+                    key={ref.id}
+                    style={styles.refCard}
+                    onPress={() => ref.url && Linking.openURL(ref.url)}
+                  >
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <Text style={styles.refAuthors} numberOfLines={1}>
+                        {ref.autores} ({ref.anio})
+                      </Text>
+                      <View style={styles.gradeBadge}>
+                        <Text style={styles.gradeBadgeText}>{ref.evidencia}</Text>
+                      </View>
                     </View>
-                  </View>
-                  <Text style={styles.refTitle}>{ref.titulo}</Text>
-                  <Text style={styles.refSummary}>{ref.resumen}</Text>
-                  <Text style={styles.refDoi}>🔗 {ref.doi}</Text>
-                </TouchableOpacity>
-              ))}
+                    <Text style={styles.refTitle}>{ref.titulo}</Text>
+                    <Text style={styles.refSummary}>{ref.resumen}</Text>
+                    <Text style={styles.refDoi}>🔗 {ref.doi}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
           </View>
         )}
       </ScrollView>

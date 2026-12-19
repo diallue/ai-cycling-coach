@@ -266,19 +266,17 @@ def calcular_readiness_plews_altini(
         color = "#10b981"
         mult_carga = 1.0
         consejo = (
-            f"Luz verde fisiológica ({score_int}%). {estado_autonomico}. "
-            f"TSB {tsb}, Ramp {ramp_rate:+.1f} CTL/sem"
-            + (f", Monotonía {foster['monotonia']}" if foster["monotonia"] is not None else "")
-            + ". Día óptimo para ejecutar las series clave."
+            f"Buenas sensaciones fisiológicas ({score_int}%). {estado_autonomico}. "
+            "Hoy es un buen día para afrontar las series clave con calidad."
         )
     elif score_int >= 48:
         veredicto = "TRAIN MODERATE"
         color = "#f59e0b"
         mult_carga = 0.85
-        extra = f" Alertas: {'; '.join(alertas)}." if alertas else ""
+        extra = f" Ojo con: {'; '.join(alertas)}." if alertas else ""
         consejo = (
-            f"Carga acumulada moderada ({score_int}%). {estado_autonomico}.{extra} "
-            "Prioriza Z2 FatMax (<LT1) o Tempo controlado evitando picos en Z5/Z6."
+            f"Fatiga acumulada moderada ({score_int}%).{extra} "
+            "Mejor priorizar rodaje aeróbico Z2 o Tempo controlado sin forzar picos máximos."
         )
     else:
         veredicto = "REST OR Z1"
@@ -286,8 +284,8 @@ def calcular_readiness_plews_altini(
         mult_carga = 0.55
         extra = f" Motivos: {'; '.join(alertas)}." if alertas else ""
         consejo = (
-            f"Alerta de fatiga ({score_int}%). {estado_autonomico}.{extra} "
-            "Prioriza supercompensación: cambia hoy a Z1 Regenerativo (<55% FTP) o descanso pasivo."
+            f"Tu cuerpo pide recuperación ({score_int}%).{extra} "
+            "Cambia la sesión de hoy a rodaje regenerativo muy suave (Z1) o descanso total."
         )
 
     return {
@@ -1630,30 +1628,30 @@ def analizar_ejecucion_actividad(act, sesion_planeada, ftp: int, peso: float = 7
 
     observaciones: List[str] = []
     if vi > 1.12:
-        observaciones.append(f"Pacing muy irregular (VI={vi}): picos frecuentes elevan el coste glucolítico; busca entrega más constante en llano y puertos (Coggan).")
+        observaciones.append(f"Ritmo irregular (VI={vi}): muchos picos de potencia aumentan la fatiga; intenta pedalear más constante.")
     elif vi <= 1.05 and np_w > 0:
-        observaciones.append(f"Control de pacing sobresaliente (VI={vi}): entrega de potencia limpia y económicamente eficiente.")
+        observaciones.append(f"Excelente control de ritmo (VI={vi}): entrega de potencia muy constante y eficiente.")
 
     if dec is not None:
         if dec <= 5.0:
-            observaciones.append(f"Desacoplamiento aeróbico óptimo (Pw:Hr={round(dec, 1)}% ≤ 5%): tu sistema cardiovascular sostuvo la potencia sin deriva.")
+            observaciones.append(f"Muy buena estabilidad cardíaca (Pw:Hr={round(dec, 1)}% ≤ 5%): sostuviste la potencia sin deriva.")
         else:
-            observaciones.append(f"Deriva cardíaca detectada (Pw:Hr={round(dec, 1)}% > 5%): vigila hidratación, aporte CHO (60–90 g/h) o fatiga acumulada.")
+            observaciones.append(f"Deriva cardíaca detectada (Pw:Hr={round(dec, 1)}% > 5%): vigila hidratación, carbohidratos (60–90 g/h) o fatiga acumulada.")
 
     if kj_kg >= 30.0:
-        observaciones.append(f"Alto estímulo de durabilidad ({kj_kg} kJ/kg ≥ 30 kJ/kg — Mateo-March 2024): prioriza recuperación con {round(peso_ref * 1.1)}g CHO + {round(peso_ref * 0.35)}g proteína (Thomas 2016).")
+        observaciones.append(f"Gran carga de fondo acumulado ({kj_kg} kJ/kg): prioriza recuperar con ~{round(peso_ref * 1.1)}g de carbohidratos y ~{round(peso_ref * 0.35)}g de proteína.")
     elif kj_kg >= 20.0:
-        observaciones.append(f"Buen volumen de durabilidad acumulada ({kj_kg} kJ/kg — Maunder 2021).")
+        observaciones.append(f"Buen estímulo de fondo acumulado ({kj_kg} kJ/kg).")
 
     cumplimiento_pct = None
     if sesion_planeada and (sesion_planeada.tss_planeado or 0) > 0:
         cumplimiento_pct = round((tss / float(sesion_planeada.tss_planeado)) * 100)
         if 85 <= cumplimiento_pct <= 115:
-            observaciones.append(f"Cumplimiento exacto del plan ({cumplimiento_pct}% del TSS objetivo: {tss}/{sesion_planeada.tss_planeado} TSS).")
+            observaciones.append(f"Cumplimiento exacto del plan ({cumplimiento_pct}%: {tss}/{sesion_planeada.tss_planeado} TSS).")
         elif cumplimiento_pct > 115:
-            observaciones.append(f"Sobrecarga respecto al plan ({cumplimiento_pct}%: {tss} vs {sesion_planeada.tss_planeado} TSS). Vigila HRV y recuperación mañana.")
+            observaciones.append(f"Más carga de la prevista ({cumplimiento_pct}%: {tss} vs {sesion_planeada.tss_planeado} TSS). Cuida el descanso de mañana.")
         else:
-            observaciones.append(f"Sesión más ligera que lo planificado ({cumplimiento_pct}%: {tss} vs {sesion_planeada.tss_planeado} TSS).")
+            observaciones.append(f"Sesión más suave de lo planificado ({cumplimiento_pct}%: {tss} vs {sesion_planeada.tss_planeado} TSS).")
 
     return {
         "actividad_id": str(act.id),

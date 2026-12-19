@@ -670,16 +670,13 @@ def formatear_respuesta_semanal_markdown(
     auditoria: Optional[List[str]] = None,
     pmc_proyeccion: Optional[dict] = None,
 ) -> str:
-    filas = []
-    desglose = []
+    tarjetas_dia = []
     tss_total = 0
-    citas_usadas: Dict[str, str] = {}
 
     for s in guardado:
         dia_cap = s["dia"].capitalize()
         dur_h = f"{s['duracion_min'] // 60}h {s['duracion_min'] % 60:02d}m" if s["duracion_min"] >= 60 else f"{s['duracion_min']}m"
         tss_total += s["tss"]
-        filas.append(f"| **{dia_cap}** ({s['fecha'][5:]}) | {s['entorno']} | {dur_h} | {s['sesion']} | {s['tss']} |")
 
         pasos_txt = []
         for b in s.get("bloques", []):
@@ -687,51 +684,44 @@ def formatear_respuesta_semanal_markdown(
                 w_trab = round(ftp * (b["trabajo_ftp_pct"] / 100.0))
                 w_rec = round(ftp * (b["recuperacion_ftp_pct"] / 100.0))
                 pasos_txt.append(
-                    f"{b['repeticiones']}x {b['trabajo_min']}m a ~{w_trab}W ({b['trabajo_ftp_pct']}% FTP, {b.get('trabajo_cadencia', '90 rpm')}) / rec {b['recuperacion_min']}m a {w_rec}W"
+                    f"{b['repeticiones']}x {b['trabajo_min']} min a ~{w_trab}W ({b['trabajo_ftp_pct']}%) con {b['recuperacion_min']} min suaves a {w_rec}W"
                 )
             else:
                 w_cont = round(ftp * (b["ftp_pct"] / 100.0))
-                pasos_txt.append(f"{b['etiqueta']}: {b['duracion_min']}m a ~{w_cont}W ({b['ftp_pct']}% FTP, {b.get('cadencia', '90 rpm')})")
+                pasos_txt.append(f"{b['etiqueta']}: {b['duracion_min']} min a ~{w_cont}W")
 
-        wbal = s.get("w_bal_sim") or {}
-        wbal_txt = f" | W'bal mín: {wbal['min_w_bal_pct']}%" if wbal.get("max_depletion_pct", 0) >= 5 else ""
-        detalle_bloques = " → ".join(pasos_txt) if pasos_txt else "Descanso pasivo y supercompensación."
-        desglose.append(f"* **{dia_cap} — {s['sesion']} ({s['tss']} TSS{wbal_txt}):** {detalle_bloques}")
-
-        ev = s.get("evidencia") or {}
-        for c in ev.get("citas") or []:
-            citas_usadas[c["id"]] = f"**{c['autores']} ({c['anio']})** — *{c['titulo']}* ({c['doi']})"
+        encabezado_dia = f"**{dia_cap} ({s['fecha'][5:]}) · {s['sesion']}**"
+        if s["duracion_min"] <= 0:
+            tarjetas_dia.append(f"{encabezado_dia}\nDescanso total para asimilar la carga y recuperar piernas.")
+        else:
+            detalle = " → ".join(pasos_txt) if pasos_txt else "Rodaje aeróbico constante."
+            tarjetas_dia.append(
+                f"{encabezado_dia}\n"
+                f"{s['entorno']} · {dur_h} · {s['tss']} TSS\n"
+                f"{detalle}"
+            )
 
     bloque_pmc = ""
     if pmc_proyeccion and pmc_proyeccion.get("ctl_proyectado") is not None:
-        mon_txt = f" | Monotonía Foster: **{pmc_proyeccion['monotonia_proyectada']}**" if pmc_proyeccion.get("monotonia_proyectada") is not None else ""
         bloque_pmc = (
-            f"\n\n### 📈 Proyección Banister/Coggan al Cierre de Semana\n"
-            f"* **CTL proyectado:** {pmc_proyeccion['ctl_proyectado']} ({pmc_proyeccion['ramp_rate_proyectado']:+.1f} pts/sem) | "
-            f"**ATL:** {pmc_proyeccion['atl_proyectado']} | **TSB fin semana:** {pmc_proyeccion['tsb_proyectado']:+.1f}{mon_txt}"
+            f"\n\n### Cómo acabarás la semana\n"
+            f"Terminarás con una forma (CTL) de **{pmc_proyeccion['ctl_proyectado']}** "
+            f"({pmc_proyeccion['ramp_rate_proyectado']:+.1f} esta semana) y frescura (TSB) de **{pmc_proyeccion['tsb_proyectado']:+.1f}**."
         )
 
+    ajustes_relevantes = [a for a in (auditoria or []) if not a.startswith("Plan auditado 100%")]
     bloque_audit = ""
-    if auditoria:
-        bloque_audit = "\n\n### 🛡️ Auditoría Fisiológica Automática\n" + "\n".join(f"* {a}" for a in auditoria)
-
-    bloque_refs = ""
-    if citas_usadas:
-        bloque_refs = "\n\n### 📚 Respaldo Científico de esta Semana\n" + "\n".join(f"* {txt}" for txt in list(citas_usadas.values())[:5])
+    if ajustes_relevantes:
+        bloque_audit = "\n\n### Ajustes aplicados automáticamente\n" + "\n".join(f"- {a}" for a in ajustes_relevantes)
 
     return (
-        f"### 🗓 Planificación Semanal (Total: {tss_total} TSS)\n\n"
-        "| Día | Entorno | Duración | Sesión | TSS |\n"
-        "| :--- | :--- | :--- | :--- | :--- |\n"
-        + "\n".join(filas)
-        + f"\n\n### 🔬 Análisis Fisiológico y Ejecución (FTP {ftp}W)\n\n"
-        + "\n".join(desglose)
+        f"He actualizado tu agenda con **{tss_total} TSS** repartidos así (referencia FTP {ftp}W):\n\n"
+        + "\n\n".join(tarjetas_dia)
         + bloque_pmc
         + bloque_audit
-        + bloque_refs
-        + "\n\n### 💡 Pro-Tips del Coach\n"
-        "* **Nutrición intra-entreno (Jeukendrup 2014 / Podlogar 2022):** Sesiones 75–120 min: **60 g CHO/h**; tiradas >2.5 h: **80–90 g CHO/h** (ratio 1:0.8 maltodextrina:fructosa) + 600–750 mg sodio/h.\n"
-        "* **Control de deriva (Pw:Hr):** En Z2 FatMax mantén entrega estable (VI ≤ 1.05) para optimizar la biogénesis mitocondrial (San-Millán & Brooks 2018)."
+        + "\n\n### Consejos clave\n"
+        "- En salidas de 75–120 min apunta a **60 g de carbohidratos/hora**; si superas las 2h 30m sube a **80–90 g/h** con hidratación y sales.\n"
+        "- En los bloques suaves Z2 mantén un pedaleo constante sin picos para construir eficiencia sin acumular fatiga extra."
     )
 
 
@@ -1747,30 +1737,30 @@ def chat_entrenador(
             tools_activas = [tool_calendario]
             reglas_modo = (
                 "MODO ACTIVO: PLANIFICACIÓN SEMANAL (el ciclista ha pedido explícitamente modificar o crear sesiones).\n"
-                f"1. OBLIGATORIO: llama a 'actualizar_calendario' con EXACTAMENTE UNA sesión por día y ÚNICAMENTE para estas fechas válidas: [{fechas_validas_str}]. PROHIBIDO incluir días pasados (ayer o antes), días fuera de ese rango o dos sesiones en la misma fecha.\n"
-                "2. Indica un 'tipo_sesion' científico exacto ('Seiler 4x8m VO2max', 'Rønnestad 30/15s', 'Over-Unders Umbral', 'Sweet Spot Progresivo', 'Torque 65rpm', 'Fondo Z2 + Durabilidad', 'Z2 FatMax', 'Z1 Regenerativo', 'Descanso'). El motor de Python generará los bloques calibrados, validará W'bal y calculará NP (30s) y TSS exactos.\n"
-                "3. Tras llamar a 'actualizar_calendario', usa los datos exactos devueltos en 'guardado', 'pmc_proyeccion' y 'auditoria' para presentar:\n"
-                "### 🗓 Planificación Semanal\n(Tabla Markdown)\n"
-                f"### 🔬 Análisis Fisiológico y Ejecución (FTP {ftp_actual}W | CP {cp_actual}W)\n"
-                "### 📈 Proyección Banister/Coggan al Cierre de Semana\n"
-                "### 🛡️ Auditoría Fisiológica Automática\n"
-                "### 💡 Pro-Tips del Coach (con citas reales)"
+                f"1. OBLIGATORIO: llama a 'actualizar_calendario' con EXACTAMENTE UNA sesión por día y ÚNICAMENTE para estas fechas válidas: [{fechas_validas_str}]. PROHIBIDO incluir días pasados, días fuera de ese rango o dos sesiones en la misma fecha.\n"
+                "2. Indica un 'tipo_sesion' claro ('Seiler 4x8m VO2max', 'Rønnestad 30/15s', 'Over-Unders Umbral', 'Sweet Spot Progresivo', 'Torque 65rpm', 'Fondo Z2 + Durabilidad', 'Z2 FatMax', 'Z1 Regenerativo', 'Descanso'). El motor de Python generará los bloques y calculará el TSS exacto.\n"
+                "3. ESTILO VISUAL PARA MÓVIL (MUY IMPORTANTE):\n"
+                "   - PROHIBIDO usar tablas Markdown (| col | col |). En móvil se leen mal.\n"
+                "   - NO cites nombres de estudios, años ni DOIs salvo que el usuario lo pida expresamente.\n"
+                "   - Usa párrafos cortos, limpios y bien separados por líneas en blanco. Para cada día escribe un bloque breve en negrita (ej: **Sábado · Rodillo · 1h 15m · 68 TSS**) seguido de 1–2 frases claras explicando vatios y objetivo, y termina con 2 consejos prácticos cortos."
             )
         elif intencion == "planificar_macrociclo":
             tools_activas = [tool_macrociclo]
             reglas_modo = (
-                "MODO ACTIVO: ESTRUCTURA DE TEMPORADA / MACROCICLO (el ciclista ha pedido crear/actualizar objetivos o bloques).\n"
-                "1. Llama a 'estructurar_macrociclo' con fases fisiológicas realistas (Base Z2/FatMax → Construcción Piramidal/Umbral → Especificidad/Bloque HIT Rønnestad → Taper Exponencial 14d Bosquet 2007).\n"
-                "2. Presenta el resumen estratégico claro con fechas, focos fisiológicos y citas reales."
+                "MODO ACTIVO: ESTRUCTURA DE TEMPORADA / MACROCICLO.\n"
+                "1. Llama a 'estructurar_macrociclo' con fases fisiológicas realistas (Base → Construcción → Especificidad → Taper 14 días).\n"
+                "2. Presenta el plan en párrafos cortos y claros para móvil (sin tablas Markdown ni citas académicas salvo que el usuario pregunte por estudios)."
             )
         else:
             tools_activas = []
             reglas_modo = (
-                "MODO ACTIVO: CONSULTA / AUDITORÍA CIENTÍFICA (SOLO LECTURA — NO MODIFICAR AGENDA).\n"
-                "1. Responde DIRECTAMENTE a la duda o pregunta del ciclista de forma clara, concisa y accionable usando su telemetría real en vivo y la bibliografía verificada.\n"
-                "2. NO replanifiques ni inventes cambios en el calendario. Si tu respuesta sugiere un posible ajuste en su agenda, termina indicando: 'Si quieres que te lo cambie en la Agenda, dímelo y lo actualizo.'\n"
-                "3. Cuando recomiendes fuerza en bici (baja cadencia), menciona honestamente Hansen & Rønnestad (2017) y sugiere complementar con 2×/sem de fuerza pesada fuera de la bici (Rønnestad & Mujika 2014).\n"
-                "4. Cita autor y año real de la bibliografía permitida. Nunca inventes estudios ni DOIs."
+                "MODO ACTIVO: CONSULTA (SOLO LECTURA — NO MODIFICAR AGENDA).\n"
+                "1. Responde DIRECTAMENTE a la duda del ciclista de forma clara, cercana, profesional y fácil de leer en móvil.\n"
+                "2. ESTILO VISUAL PARA MÓVIL (MUY IMPORTANTE):\n"
+                "   - Usa párrafos cortos (2–4 líneas cada uno) separados por líneas en blanco y, si ayuda, 2–4 viñetas breves.\n"
+                "   - PROHIBIDO usar tablas Markdown.\n"
+                "   - NO menciones nombres de autores, años de papers ni DOIs en tu respuesta salvo que el usuario pregunte explícitamente por estudios científicos; aplica la ciencia de forma natural y práctica.\n"
+                "3. NO replanifiques ni modifiques el calendario. Si ves que convendría ajustar alguna sesión, cierra con una frase breve como: 'Si quieres que te aplique este cambio en la Agenda, dímelo y lo actualizo.'"
             )
 
         dist_info = niveles.get("distribucion") or {}
@@ -1972,13 +1962,14 @@ def obtener_estadisticas_dashboard(
 
         dist_info = niveles.get("distribucion") or {}
         prompt = (
-            f"El ciclista {usuario.nombre} tiene Banister PMC: CTL={ctl}, ATL={atl}, TSB={tsb}, Ramp Rate={readiness['ramp_rate']:+.1f} CTL/sem, "
-            f"Monotonía Foster={readiness.get('monotonia_foster')} (Strain={readiness.get('strain_foster')}). "
+            f"El ciclista {usuario.nombre} tiene CTL={ctl}, ATL={atl}, TSB={tsb}, Ramp Rate={readiness['ramp_rate']:+.1f} CTL/sem, "
+            f"Monotonía={readiness.get('monotonia_foster')}. "
             f"Potencia: FTP={ftp}W ({telemetria['wkg']} W/kg), CP={telemetria['cp']}W, W'={perfil_potencia['w_prime_kj']} kJ, Fenotipo={perfil_potencia['fenotipo']} (Limitante: {perfil_potencia['limitante_principal']}). "
-            f"Readiness ({readiness['fuente']}): {readiness['veredicto']} ({readiness['score']}%), {readiness['estado_autonomico']} (HRV CV 7d={readiness.get('hrv_cv_7d_pct')}%). "
-            f"TID Seiler: {dist_info.get('z1_z2_pct')}% Z1 / {dist_info.get('z3_z4_pct')}% Z2 / {dist_info.get('z5_pct')}% Z3 | Polarization-Index (Treff 2019)={dist_info.get('polarization_index')} ({dist_info.get('modelo')}). "
+            f"Readiness: {readiness['veredicto']} ({readiness['score']}%), {readiness['estado_autonomico']}. "
+            f"Distribución 42d: {dist_info.get('z1_z2_pct')}% Z1-Z2 / {dist_info.get('z3_z4_pct')}% Z3-Z4 / {dist_info.get('z5_pct')}% Z5+. "
             f"Eficiencia y Durabilidad: EF={eficiencia['ef_actual']} (tendencia {eficiencia['ef_tendencia_pct']}%), {eficiencia['estado_base_aerobica']}, {eficiencia['durabilidad_resumen']}. "
-            "Escribe un diagnóstico fisiológico riguroso, basado en evidencia real (cita solo autores válidos como Seiler, Plews, Foster, Maunder, Rønnestad, Bosquet, San-Millán, Skiba), en 2 párrafos accionables sobre estado de forma, limitantes y recomendación exacta para los próximos 7 días. Sin saludos."
+            "Escribe un diagnóstico claro, directo y fácil de leer en móvil (2 párrafos cortos separados por una línea en blanco) sobre su estado de forma actual, su principal limitante y qué debería priorizar los próximos 7 días. "
+            "No uses tablas, no pongas saludos y no incluyas citas académicas ni nombres de estudios entre paréntesis."
         )
 
         explicacion_texto = (

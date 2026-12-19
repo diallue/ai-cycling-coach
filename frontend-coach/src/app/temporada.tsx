@@ -472,6 +472,9 @@ export default function TemporadaScreen() {
                         </Text>
                       )}
                     </View>
+                    <View style={styles.tapActivityFooter}>
+                      <Text style={styles.tapActivityFooterText}>Toca para ver análisis de la salida ›</Text>
+                    </View>
                   </TouchableOpacity>
                 );
               })
@@ -827,6 +830,15 @@ const styles = StyleSheet.create({
   metricItem: { fontSize: 11, fontFamily: MONO_FONT },
   metricLabel: { color: '#64748b', fontWeight: '700' },
   metricValWhite: { color: '#ffffff', fontWeight: '800' },
+  tapActivityFooter: {
+    backgroundColor: '#020617',
+    borderTopWidth: 1,
+    borderColor: '#1e293b',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    alignItems: 'flex-end',
+  },
+  tapActivityFooterText: { fontSize: 10.5, color: '#34d399', fontWeight: '700' },
 
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.75)', justifyContent: 'flex-end' },
   modalSheet: {

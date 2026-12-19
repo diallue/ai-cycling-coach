@@ -373,6 +373,7 @@ export default function CalendarioScreen() {
   const [selector, setSelector] = useState({ visible: false, id: 0, nombre: '' });
   const [zonesModalVisible, setZonesModalVisible] = useState(false);
   const [detalleId, setDetalleId] = useState<number | null>(null);
+  const [mostrarEvidenciaModal, setMostrarEvidenciaModal] = useState(false);
   const [analiticaAbierta, setAnaliticaAbierta] = useState(false);
 
   const cargarCalendario = useCallback(async () => {
@@ -618,10 +619,9 @@ export default function CalendarioScreen() {
         ? 0
         : +Math.log10(Math.max(1, (f1 / Math.max(0.01, f2)) * f3 * 100)).toFixed(2);
 
-    let modeloDist = 'Piramidal Científico';
-    if (piWeek > 2.0 && lowPct > highPct && highPct > midPct) modeloDist = `Polarizado (PI ${piWeek})`;
-    else if (midPct >= 32) modeloDist = `Específico Umbral (PI ${piWeek})`;
-    else if (piWeek > 0) modeloDist = `Piramidal (PI ${piWeek})`;
+    let modeloDist = 'Plan Piramidal';
+    if (piWeek > 2.0 && lowPct > highPct && highPct > midPct) modeloDist = 'Plan Polarizado';
+    else if (midPct >= 32) modeloDist = 'Foco Umbral';
 
     return {
       sesionesEnriquecidas,
@@ -654,6 +654,12 @@ export default function CalendarioScreen() {
     consejo: 'Estado óptimo para entrenar.',
   };
 
+  const veredictoEs =
+    rt.veredicto === 'TRAIN HARD'
+      ? 'LISTO PARA EXIGIRTE'
+      : rt.veredicto === 'TRAIN MODERATE'
+      ? 'RITMO MODERADO'
+      : 'DESCANSO O SUAVE';
   const sesionDetalle =
     detalleId !== null
       ? resumenMicrociclo.sesionesEnriquecidas.find((s) => s.id === detalleId) ?? null
@@ -712,56 +718,10 @@ export default function CalendarioScreen() {
             <Text style={styles.coachNoteCardText}>{m.coachNote}</Text>
           </View>
 
-          {/* BASE CIENTÍFICA Y VERIFICACIÓN W'bal (SKIBA / GOLDENCHEETAH) */}
-          {m.evidencia && (
-            <View style={styles.scienceProtocolCard}>
-              <Text style={styles.scienceProtocolOverline}>🔬 RESPALDO CIENTÍFICO DEL PROTOCOLO</Text>
-              <Text style={styles.scienceProtocolTitle}>{m.evidencia.nombre_cientifico}</Text>
-              <Text style={styles.scienceProtocolText}>{m.evidencia.mecanismo}</Text>
-              <Text style={styles.scienceProtocolFocus}>🎯 Adaptación: {m.evidencia.foco_adaptacion}</Text>
-
-              {m.wBalSim && !m.isRest && (
-                <View style={styles.wbalBox}>
-                  <Text style={styles.wbalTitle}>
-                    ⚡ Simulación W&apos;bal (GoldenCheetah / Skiba 2015 • CP {m.wBalSim.cp_w}W)
-                  </Text>
-                  <Text
-                    style={[
-                      styles.wbalVerdict,
-                      { color: m.wBalSim.factible ? '#34d399' : '#f43f5e' },
-                    ]}
-                  >
-                    {m.wBalSim.factible ? '✔ ' : '⚠️ '}
-                    {m.wBalSim.veredicto}
-                  </Text>
-                </View>
-              )}
-
-              {Array.isArray(m.evidencia.citas) && m.evidencia.citas.length > 0 && (
-                <View style={{ marginTop: 8, gap: 6 }}>
-                  {m.evidencia.citas.map((c: any) => (
-                    <TouchableOpacity
-                      key={c.id}
-                      style={styles.doiChip}
-                      onPress={() => c.url && Linking.openURL(c.url)}
-                    >
-                      <Text style={styles.doiChipAuthors}>
-                        📚 {c.autores} ({c.anio}) • {c.evidencia}
-                      </Text>
-                      <Text style={styles.doiChipDoi} numberOfLines={1}>
-                        🔗 {c.doi}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              )}
-            </View>
-          )}
-
           {!m.isRest && (
             <>
-              <Text style={[styles.sectionMiniTitle, { marginTop: 18, marginBottom: 8 }]}>
-                ESTRUCTURA DE LA SESIÓN
+              <Text style={[styles.sectionMiniTitle, { marginTop: 16, marginBottom: 8 }]}>
+                BLOQUES Y VATIOS DE LA SESIÓN
               </Text>
 
               <View style={{ gap: 6 }}>
@@ -824,23 +784,81 @@ export default function CalendarioScreen() {
 
               <View style={styles.nutritionScienceBox}>
                 <Text style={styles.hydrationText}>
-                  🍼 Intra-entreno (Jeukendrup/Podlogar): {m.choPerHour} • Total ~{m.choTotalGrams}g CHO
+                  🍼 En bici: {m.choPerHour} (~{m.choTotalGrams}g en total)
                 </Text>
-                <Text style={[styles.hydrationText, { color: '#7dd3fc', marginTop: 3 }]}>
-                  💧 {m.hydrationPerHour}
-                  {m.nutricion?.ratio_cho ? ` • ${m.nutricion.ratio_cho}` : ''}
+                <Text style={[styles.hydrationText, { color: '#7dd3fc', marginTop: 4 }]}>
+                  💧 Hidratación: {m.hydrationPerHour}
                 </Text>
                 {m.nutricion?.post_cho_g > 0 && (
-                  <Text style={[styles.hydrationText, { color: '#a7f3d0', marginTop: 3 }]}>
-                    🥗 Post-entreno (Thomas/ACSM 2016): {m.nutricion.post_cho_g}g CHO + {m.nutricion.post_proteina_g}g proteína
+                  <Text style={[styles.hydrationText, { color: '#a7f3d0', marginTop: 4 }]}>
+                    🥗 Al terminar: ~{m.nutricion.post_cho_g}g carbohidratos + {m.nutricion.post_proteina_g}g proteína
                   </Text>
                 )}
               </View>
 
               <TouchableOpacity style={styles.exportBtn} onPress={() => abrirSelectorExportacion(item)}>
-                <Text style={styles.exportBtnText}>🚀 Exportar entrenamiento al ciclocomputador / rodillo</Text>
+                <Text style={styles.exportBtnText}>🚀 Exportar al ciclocomputador / rodillo</Text>
               </TouchableOpacity>
             </>
+          )}
+
+          {/* DETALLE FISIOLÓGICO Y ESTUDIOS OPCIONAL (PLEGADO POR DEFECTO) */}
+          {m.evidencia && (
+            <View style={styles.scienceProtocolCard}>
+              <TouchableOpacity
+                style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}
+                onPress={() => setMostrarEvidenciaModal((v) => !v)}
+              >
+                <Text style={styles.scienceProtocolOverline}>🔬 VER DETALLE FISIOLÓGICO Y ESTUDIOS</Text>
+                <Text style={{ color: '#38bdf8', fontSize: 11, fontWeight: '800' }}>
+                  {mostrarEvidenciaModal ? 'Ocultar ▴' : 'Abrir ▾'}
+                </Text>
+              </TouchableOpacity>
+
+              {mostrarEvidenciaModal && (
+                <View style={{ marginTop: 8 }}>
+                  <Text style={styles.scienceProtocolTitle}>{m.evidencia.nombre_cientifico}</Text>
+                  <Text style={styles.scienceProtocolText}>{m.evidencia.mecanismo}</Text>
+                  <Text style={styles.scienceProtocolFocus}>🎯 Objetivo: {m.evidencia.foco_adaptacion}</Text>
+
+                  {m.wBalSim && !m.isRest && (
+                    <View style={styles.wbalBox}>
+                      <Text style={styles.wbalTitle}>
+                        ⚡ Reserva anaeróbica W&apos;bal (CP {m.wBalSim.cp_w}W)
+                      </Text>
+                      <Text
+                        style={[
+                          styles.wbalVerdict,
+                          { color: m.wBalSim.factible ? '#34d399' : '#f43f5e' },
+                        ]}
+                      >
+                        {m.wBalSim.factible ? '✔ ' : '⚠️ '}
+                        {m.wBalSim.veredicto}
+                      </Text>
+                    </View>
+                  )}
+
+                  {Array.isArray(m.evidencia.citas) && m.evidencia.citas.length > 0 && (
+                    <View style={{ marginTop: 8, gap: 6 }}>
+                      {m.evidencia.citas.map((c: any) => (
+                        <TouchableOpacity
+                          key={c.id}
+                          style={styles.doiChip}
+                          onPress={() => c.url && Linking.openURL(c.url)}
+                        >
+                          <Text style={styles.doiChipAuthors}>
+                            📚 {c.autores} ({c.anio})
+                          </Text>
+                          <Text style={styles.doiChipDoi} numberOfLines={1}>
+                            🔗 {c.doi}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+                </View>
+              )}
+            </View>
           )}
         </ScrollView>
       </View>
@@ -889,12 +907,12 @@ export default function CalendarioScreen() {
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
               <View style={[styles.rtIndicatorDot, { backgroundColor: rt.color }]} />
               <Text style={styles.rtOverline} numberOfLines={1}>
-                READINESS HOY
+                ESTADO HOY
               </Text>
             </View>
             <View style={[styles.rtVerdictBadge, { backgroundColor: `${rt.color}22`, borderColor: rt.color }]}>
               <Text style={[styles.rtVerdictText, { color: rt.color }]}>
-                {rt.veredicto} ({rt.score}%)
+                {veredictoEs} ({rt.score}%)
               </Text>
             </View>
           </View>
@@ -984,21 +1002,18 @@ export default function CalendarioScreen() {
                 <Text style={styles.kpiSub}>NP Media: {resumenMicrociclo.avgNp}W</Text>
               </View>
               <View style={styles.kpiCard}>
-                <Text style={[styles.kpiLabel, { color: '#fbbf24' }]}>🍼 NUTRICIÓN CHO</Text>
+                <Text style={[styles.kpiLabel, { color: '#fbbf24' }]}>🍼 CARBOHIDRATOS</Text>
                 <Text style={[styles.kpiMainVal, { color: '#fbbf24' }]}>{resumenMicrociclo.totalChoGrams} g</Text>
-                <Text style={styles.kpiSub}>Jeukendrup / Podlogar</Text>
+                <Text style={styles.kpiSub}>Estimación en ruta</Text>
               </View>
               {telemetria.pmc_proyeccion && telemetria.pmc_proyeccion.ctl_proyectado > 0 && (
                 <View style={[styles.kpiCard, { width: '100%', borderColor: '#1e3a5f' }]}>
                   <Text style={[styles.kpiLabel, { color: '#38bdf8' }]}>
-                    📈 PROYECCIÓN BANISTER/COGGAN AL CIERRE DE SEMANA
+                    📈 PROYECCIÓN AL CIERRE DE SEMANA
                   </Text>
                   <Text style={styles.kpiSub}>
-                    CTL: <Text style={{ color: '#38bdf8', fontWeight: '900' }}>{telemetria.pmc_proyeccion.ctl_proyectado}</Text> ({telemetria.pmc_proyeccion.ramp_rate_proyectado >= 0 ? '+' : ''}{telemetria.pmc_proyeccion.ramp_rate_proyectado}) •{' '}
-                    TSB fin: <Text style={{ color: '#34d399', fontWeight: '900' }}>{telemetria.pmc_proyeccion.tsb_proyectado > 0 ? '+' : ''}{telemetria.pmc_proyeccion.tsb_proyectado}</Text>
-                    {telemetria.pmc_proyeccion.monotonia_proyectada !== null && telemetria.pmc_proyeccion.monotonia_proyectada !== undefined
-                      ? ` • Monotonía Foster: ${telemetria.pmc_proyeccion.monotonia_proyectada}`
-                      : ''}
+                    Forma (CTL): <Text style={{ color: '#38bdf8', fontWeight: '900' }}>{telemetria.pmc_proyeccion.ctl_proyectado}</Text> ({telemetria.pmc_proyeccion.ramp_rate_proyectado >= 0 ? '+' : ''}{telemetria.pmc_proyeccion.ramp_rate_proyectado}) •{' '}
+                    Frescura (TSB): <Text style={{ color: '#34d399', fontWeight: '900' }}>{telemetria.pmc_proyeccion.tsb_proyectado > 0 ? '+' : ''}{telemetria.pmc_proyeccion.tsb_proyectado}</Text>
                   </Text>
                 </View>
               )}
@@ -1030,7 +1045,10 @@ export default function CalendarioScreen() {
               <TouchableOpacity
                 key={item.id.toString()}
                 activeOpacity={0.85}
-                onPress={() => setDetalleId(item.id)}
+                onPress={() => {
+                  setMostrarEvidenciaModal(false);
+                  setDetalleId(item.id);
+                }}
                 style={[
                   styles.workoutCard,
                   item.isCompleted && styles.workoutCardCompleted,
@@ -1062,7 +1080,7 @@ export default function CalendarioScreen() {
                           item.isCompleted && { color: '#020617' },
                         ]}
                       >
-                        D{idx + 1}
+                        {!isNaN(fechaObj.getTime()) ? fechaObj.getDate() : idx + 1}
                       </Text>
                     </View>
 
@@ -1149,23 +1167,11 @@ export default function CalendarioScreen() {
                           <Text style={styles.stripLabel}>NP: </Text>
                           <Text style={{ color: '#38bdf8', fontWeight: '800' }}>{m.np}W</Text>
                         </Text>
-                        {m.kjKg ? (
-                          <Text style={styles.stripItem}>
-                            <Text style={styles.stripLabel}>Durab: </Text>
-                            <Text style={{ color: '#c084fc', fontWeight: '800' }}>{m.kjKg} kJ/kg</Text>
-                          </Text>
-                        ) : null}
-                        {m.wBalSim && m.wBalSim.max_depletion_pct >= 5 ? (
-                          <Text style={styles.stripItem}>
-                            <Text style={styles.stripLabel}>W&apos;bal: </Text>
-                            <Text style={{ color: m.wBalSim.factible ? '#34d399' : '#f43f5e', fontWeight: '800' }}>
-                              mín {m.wBalSim.min_w_bal_pct}%
-                            </Text>
-                          </Text>
-                        ) : null}
                       </View>
                       <View style={styles.choBadge}>
-                        <Text style={styles.choBadgeText}>⚡ {m.choPerHour}</Text>
+                        <Text style={styles.choBadgeText}>
+                          ⚡ {m.nutricion?.cho_g_h !== undefined ? `${m.nutricion.cho_g_h} g/h` : m.choPerHour}
+                        </Text>
                       </View>
                     </View>
 
