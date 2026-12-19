@@ -6,6 +6,7 @@ import re
 import json
 import hashlib
 import secrets
+from urllib.parse import urlencode
 import httpx
 from datetime import datetime, timedelta
 from sqlalchemy import text
@@ -95,9 +96,10 @@ client = Groq(api_key=os.getenv("GROQ_API_KEY"), timeout=25.0)
 
 DEFAULT_ATHLETE_ID = os.getenv("INTERVALS_ATHLETE_ID")
 DEFAULT_API_KEY = os.getenv("INTERVALS_API_KEY")
-INTERVALS_CLIENT_ID = os.getenv("INTERVALS_CLIENT_ID", "")
-INTERVALS_CLIENT_SECRET = os.getenv("INTERVALS_CLIENT_SECRET", "")
-BACKEND_PUBLIC_URL = os.getenv("BACKEND_PUBLIC_URL", "https://ai-cycling-coach-822a.onrender.com")
+INTERVALS_CLIENT_ID = os.getenv("INTERVALS_CLIENT_ID", "").strip()
+INTERVALS_CLIENT_SECRET = os.getenv("INTERVALS_CLIENT_SECRET", "").strip()
+BACKEND_PUBLIC_URL = os.getenv("BACKEND_PUBLIC_URL", "https://ai-cycling-coach-822a.onrender.com").strip().rstrip("/")
+INTERVALS_REDIRECT_URI = os.getenv("INTERVALS_REDIRECT_URI", "").strip()
 BASE_URL = "https://intervals.icu/api/v1/athlete"
 
 _TELEMETRIA_CACHE: Dict[int, dict] = {}
@@ -729,9 +731,23 @@ def formatear_respuesta_semanal_markdown(
 # ENDPOINTS OAUTH2 OFICIAL DE INTERVALS.ICU + GESTIÓN DE CUENTA
 # ============================================================================
 @app.get("/api/auth/intervals/login-url")
-def obtener_url_oauth_intervals():
+def obtener_url_oauth_intervals(
+    authorization: Optional[str] = Header(None),
+    db: Session = Depends(get_db)
+):
     state = secrets.token_urlsafe(24)
-    _OAUTH_PENDING_STATES[state] = {"status": "pending", "created_at": datetime.now()}
+    usuario_id_actual = None
+    if authorization and authorization.startswith("Bearer "):
+        tok = authorization.replace("Bearer ", "").strip()
+        u_actual = db.query(models.Usuario).filter(models.Usuario.token_sesion == tok).first()
+        if u_actual:
+            usuario_id_actual = u_actual.id
+
+    _OAUTH_PENDING_STATES[state] = {
+        "status": "pending",
+        "created_at": phys.ahora_local(),
+        "usuario_id": usuario_id_actual,
+    }
 
     if not INTERVALS_CLIENT_ID:
         return {
@@ -741,24 +757,26 @@ def obtener_url_oauth_intervals():
             "registro_intervals_url": "https://intervals.icu/"
         }
 
-    redirect_uri = f"{BACKEND_PUBLIC_URL}/api/auth/intervals/callback"
+    redirect_uri = INTERVALS_REDIRECT_URI or f"{BACKEND_PUBLIC_URL}/api/auth/intervals/callback"
     scope = "ACTIVITY:READ,WELLNESS:READ,CALENDAR:WRITE,SETTINGS:READ"
-    authorize_url = (
-        f"https://intervals.icu/oauth/authorize"
-        f"?client_id={INTERVALS_CLIENT_ID}"
-        f"&redirect_uri={redirect_uri}"
-        f"&scope={scope}"
-        f"&state={state}"
-    )
+    query_str = urlencode({
+        "client_id": INTERVALS_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "scope": scope,
+        "state": state,
+    })
+    authorize_url = f"https://intervals.icu/oauth/authorize?{query_str}"
     return {
         "oauth_configurado": True,
         "state": state,
+        "redirect_uri": redirect_uri,
         "authorize_url": authorize_url,
         "registro_intervals_url": "https://intervals.icu/"
     }
 
 
 @app.get("/api/auth/intervals/callback", response_class=HTMLResponse)
+@app.get("/callback", response_class=HTMLResponse)
 def oauth_intervals_callback(
     code: Optional[str] = None,
     state: Optional[str] = None,
@@ -799,11 +817,17 @@ def oauth_intervals_callback(
         if not access_token or not athlete_id:
             raise Exception("Intervals.icu no devolvió athlete_id o access_token.")
 
-        usuario = db.query(models.Usuario).filter(
-            models.Usuario.intervals_athlete_id == athlete_id
-        ).first() or db.query(models.Usuario).filter(
-            models.Usuario.email == athlete_email
-        ).first()
+        pending_info = _OAUTH_PENDING_STATES.get(state) if state else None
+        usuario = None
+        if pending_info and pending_info.get("usuario_id"):
+            usuario = db.query(models.Usuario).filter(models.Usuario.id == pending_info["usuario_id"]).first()
+
+        if not usuario:
+            usuario = db.query(models.Usuario).filter(
+                models.Usuario.intervals_athlete_id == athlete_id
+            ).first() or db.query(models.Usuario).filter(
+                models.Usuario.email == athlete_email
+            ).first()
 
         sincronizar_secuencias()
         token_sesion = secrets.token_urlsafe(32)
