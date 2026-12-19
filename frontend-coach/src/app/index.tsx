@@ -12,13 +12,22 @@ import {
   Platform,
 } from 'react-native';
 
-const API_BASE = 'https://ai-cycling-coach-822a.onrender.com';
+import { API_BASE_URL } from '../constants/auth';
+
+const API_BASE = API_BASE_URL;
 const MONO_FONT = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
 interface Mensaje {
   rol: 'usuario' | 'ia';
   texto: string;
+  accion?: 'consulta' | 'calendario_actualizado' | 'macrociclo_actualizado';
 }
+
+const MENSAJE_BIENVENIDA: Mensaje = {
+  rol: 'ia',
+  texto:
+    '¡Hola! Soy tu **Director Deportivo y Fisiólogo Jefe** de VeloCoach Pro. Cada entrenamiento, proyección PMC y consejo está validado con algoritmos open-source (**GoldenCheetah W\'bal & NP 30s**) y estudios revisados por pares (**Seiler, Rønnestad, Plews, Foster, Bosquet, Maunder, Jeukendrup**).\n\nPregúntame cualquier duda (no tocaré tu calendario) o pídeme explícitamente que planifique o adapte tu semana.',
+};
 
 const QUICK_PROMPTS = [
   '🗺️ Estructúrame el plan por bloques para mi objetivo',
@@ -181,16 +190,14 @@ function RenderMarkdownMessage({ content }: { content: string }) {
 // COMPONENTE PRINCIPAL DE LA PANTALLA DE CHAT
 // ============================================================================
 export default function ChatCoachScreen() {
-  const [mensajes, setMensajes] = useState<Mensaje[]>([
-    {
-      rol: 'ia',
-      texto:
-        '¡Hola! Soy tu **Director Deportivo y Fisiólogo Jefe** de VeloCoach Pro. Cada entrenamiento, proyección PMC y consejo está validado con algoritmos open-source (**GoldenCheetah W\'bal & NP 30s**) y estudios revisados por pares (**Seiler, Rønnestad, Plews, Foster, Bosquet, Maunder, Jeukendrup**). ¿Planificamos o auditamos tu semana?',
-    },
-  ]);
+  const [mensajes, setMensajes] = useState<Mensaje[]>([MENSAJE_BIENVENIDA]);
   const [input, setInput] = useState('');
   const [enviando, setEnviando] = useState(false);
   const scrollRef = useRef<any>(null);
+
+  const reiniciarChat = () => {
+    setMensajes([MENSAJE_BIENVENIDA]);
+  };
 
   // Auto-scroll hacia abajo cuando se abre el teclado para ver siempre lo que escribes
   useEffect(() => {
@@ -215,15 +222,30 @@ export default function ChatCoachScreen() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           texto: textoEnviar,
-          historial: historialPrevio,
+          historial: historialPrevio.map((m) => ({ rol: m.rol, texto: m.texto })),
         }),
       });
 
-      const data = await respuesta.json();
+      const data = await respuesta.json().catch(() => ({}));
+      if (!respuesta.ok) {
+        setMensajes((prev) => [
+          ...prev,
+          { rol: 'ia', texto: data.detail || `Error del servidor (${respuesta.status}). Inténtalo de nuevo.` },
+        ]);
+        return;
+      }
+
       const textoRespuesta =
         data.respuesta || data.error_interno || 'No se pudo obtener respuesta del servidor.';
 
-      setMensajes((prev) => [...prev, { rol: 'ia', texto: textoRespuesta }]);
+      setMensajes((prev) => [
+        ...prev,
+        {
+          rol: 'ia',
+          texto: textoRespuesta,
+          accion: data.accion_realizada,
+        },
+      ]);
     } catch (error) {
       setMensajes((prev) => [
         ...prev,
@@ -257,6 +279,9 @@ export default function ChatCoachScreen() {
             Motor Científico: CP/W&apos; • W&apos;bal • Seiler/Treff • Plews HRV • Foster
           </Text>
         </View>
+        <TouchableOpacity style={styles.resetBtn} onPress={reiniciarChat} disabled={enviando}>
+          <Text style={styles.resetBtnText}>↺ Nuevo</Text>
+        </TouchableOpacity>
       </View>
 
       {/* BARRA DE CONSULTAS TÁCTICAS RÁPIDAS */}
@@ -307,7 +332,29 @@ export default function ChatCoachScreen() {
                 {esUsuario ? (
                   <Text style={styles.msgUserText}>{m.texto}</Text>
                 ) : (
-                  <RenderMarkdownMessage content={m.texto} />
+                  <>
+                    {m.accion && (
+                      <View
+                        style={[
+                          styles.actionBadge,
+                          m.accion === 'calendario_actualizado'
+                            ? styles.actionBadgeCalendar
+                            : m.accion === 'macrociclo_actualizado'
+                            ? styles.actionBadgeMacro
+                            : styles.actionBadgeConsulta,
+                        ]}
+                      >
+                        <Text style={styles.actionBadgeText}>
+                          {m.accion === 'calendario_actualizado'
+                            ? '📅 Agenda actualizada'
+                            : m.accion === 'macrociclo_actualizado'
+                            ? '🗺️ Macrociclo actualizado'
+                            : '💬 Consulta (Agenda sin cambios)'}
+                        </Text>
+                      </View>
+                    )}
+                    <RenderMarkdownMessage content={m.texto} />
+                  </>
                 )}
               </View>
             </View>
@@ -378,6 +425,36 @@ const styles = StyleSheet.create({
   },
   liveBadgeText: { color: '#34d399', fontSize: 9, fontWeight: '800', fontFamily: MONO_FONT },
   headerSub: { fontSize: 11, color: '#94a3b8', marginTop: 2 },
+  resetBtn: {
+    backgroundColor: '#1e293b',
+    borderColor: '#334155',
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 10,
+  },
+  resetBtnText: { color: '#cbd5e1', fontSize: 11, fontWeight: '800' },
+  actionBadge: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 8,
+    borderWidth: 1,
+    marginBottom: 8,
+  },
+  actionBadgeConsulta: {
+    backgroundColor: 'rgba(56,189,248,0.12)',
+    borderColor: 'rgba(56,189,248,0.35)',
+  },
+  actionBadgeCalendar: {
+    backgroundColor: 'rgba(16,185,129,0.15)',
+    borderColor: 'rgba(16,185,129,0.45)',
+  },
+  actionBadgeMacro: {
+    backgroundColor: 'rgba(251,191,36,0.14)',
+    borderColor: 'rgba(251,191,36,0.4)',
+  },
+  actionBadgeText: { color: '#e2e8f0', fontSize: 10, fontWeight: '800', fontFamily: MONO_FONT },
 
   quickPromptsBar: {
     backgroundColor: 'rgba(15,23,42,0.75)',

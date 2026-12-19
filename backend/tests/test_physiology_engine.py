@@ -240,6 +240,51 @@ class TestScientificPhysiologyEngine(unittest.TestCase):
         self.assertTrue(any("excede el límite" in a for a in audit))
         self.assertTrue(any("duplicada" in a for a in audit))
 
+    def test_chat_intent_router_never_replans_on_questions(self):
+        """Verifica que dudas/consultas jamás activan herramientas de escritura del calendario."""
+        consultas = [
+            "¿Por qué me has puesto Z2 hoy?",
+            "¿Qué estrategia de carbohidratos y sodio sigo el fin de semana?",
+            "Tengo una duda sobre el W'bal, ¿cómo funciona?",
+            "Audita científicamente mi estado actual (PI, W'bal, Foster y estudios)",
+            "¿Crees que debería salir mañana o descansar?",
+            "¿Por qué cambiaste mi entrenamiento a Z2?",
+            "¿Cómo planificas las semanas de tapering según Bosquet?",
+            "¿Qué cadencia llevo en los puertos largos?",
+        ]
+        for q in consultas:
+            self.assertEqual(phys.clasificar_intencion_chat(q), "consulta", f"Debía ser consulta: {q}")
+
+        cambios_semana = [
+            "Planifícame la semana según mi bloque activo",
+            "Hoy siento las piernas cargadas, adapta mi sesión de hoy",
+            "Cámbiame el entreno de mañana a 1 hora de rodillo",
+            "Ponme descanso hoy",
+            "Quita el entrenamiento del domingo",
+            "Replanifica la semana que viene",
+            "Sí, cámbiamelo en la agenda",
+        ]
+        for c in cambios_semana:
+            self.assertEqual(phys.clasificar_intencion_chat(c), "planificar_semana", f"Debía ser planificar_semana: {c}")
+
+        cambios_macro = [
+            "Estructúrame el plan por bloques para mi objetivo",
+            "Quiero añadir un objetivo secundario (carrera B) a la temporada",
+            "Crea mi macrociclo para la Quebrantahuesos",
+        ]
+        for m in cambios_macro:
+            self.assertEqual(phys.clasificar_intencion_chat(m), "planificar_macrociclo", f"Debía ser planificar_macrociclo: {m}")
+
+        # Confirmación corta solo activa planificación si la IA lo ofreció explícitamente
+        self.assertEqual(
+            phys.clasificar_intencion_chat("Sí", "Si quieres que te lo cambie en la Agenda, dímelo y lo actualizo."),
+            "planificar_semana",
+        )
+        self.assertEqual(
+            phys.clasificar_intencion_chat("Sí", "La zona 2 estimula la biogénesis mitocondrial."),
+            "consulta",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

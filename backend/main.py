@@ -1322,9 +1322,12 @@ def checkin_diario_adaptativo(
 
         db.commit()
         return {"status": "success", "sesion": sesion_db.tipo_sesion, "duracion": sesion_db.duracion_minutos_planeada, "tss": sesion_db.tss_planeado}
+    except HTTPException:
+        db.rollback()
+        raise
     except Exception as e:
         db.rollback()
-        return {"error": str(e)}
+        raise HTTPException(status_code=500, detail=f"Error al adaptar la sesión: {str(e)}")
 
 
 # ============================================================================
@@ -1586,6 +1589,23 @@ def chat_entrenador(
 
                     if existentes:
                         sesion_db = existentes[0]
+                        # NUNCA sobrescribir una sesión ya completada (o conciliada con salida real de Intervals.icu)
+                        if sesion_db.estado == "Completado" or sesion_db.actividad_completada_id:
+                            auditoria.append(
+                                f"{s['fecha']}: sesión ya completada respetada (no sobrescrita)."
+                            )
+                            for extra_dup in existentes[1:]:
+                                db.delete(extra_dup)
+                            resumen_guardado.append({
+                                "fecha": s["fecha"],
+                                "dia": nombre_dia(fecha_obj),
+                                "entorno": sesion_db.entorno,
+                                "sesion": f"{sesion_db.tipo_sesion} (Completada)",
+                                "duracion_min": sesion_db.duracion_minutos_planeada,
+                                "tss": sesion_db.tss_real or sesion_db.tss_planeado or 0,
+                                "bloques": cargar_estructura(sesion_db.estructura) or [],
+                            })
+                            continue
                         sesion_db.objetivo_id = obj.id
                         for extra_dup in existentes[1:]:
                             db.delete(extra_dup)
@@ -1712,6 +1732,47 @@ def chat_entrenador(
             if sesiones_proximas else "Ninguna sesión programada para esta semana."
         )
 
+        # Router determinista de intención: evita que una duda/consulta replanifique el calendario por error
+        ultimo_msg_ia = None
+        if mensaje.historial:
+            for msg_h in reversed(mensaje.historial):
+                if msg_h.rol == "ia":
+                    ultimo_msg_ia = msg_h.texto
+                    break
+        intencion = phys.clasificar_intencion_chat(mensaje.texto, ultimo_msg_ia)
+
+        tool_macrociclo = tools[0]
+        tool_calendario = tools[1]
+        if intencion == "planificar_semana":
+            tools_activas = [tool_calendario]
+            reglas_modo = (
+                "MODO ACTIVO: PLANIFICACIÓN SEMANAL (el ciclista ha pedido explícitamente modificar o crear sesiones).\n"
+                f"1. OBLIGATORIO: llama a 'actualizar_calendario' con EXACTAMENTE UNA sesión por día y ÚNICAMENTE para estas fechas válidas: [{fechas_validas_str}]. PROHIBIDO incluir días pasados (ayer o antes), días fuera de ese rango o dos sesiones en la misma fecha.\n"
+                "2. Indica un 'tipo_sesion' científico exacto ('Seiler 4x8m VO2max', 'Rønnestad 30/15s', 'Over-Unders Umbral', 'Sweet Spot Progresivo', 'Torque 65rpm', 'Fondo Z2 + Durabilidad', 'Z2 FatMax', 'Z1 Regenerativo', 'Descanso'). El motor de Python generará los bloques calibrados, validará W'bal y calculará NP (30s) y TSS exactos.\n"
+                "3. Tras llamar a 'actualizar_calendario', usa los datos exactos devueltos en 'guardado', 'pmc_proyeccion' y 'auditoria' para presentar:\n"
+                "### 🗓 Planificación Semanal\n(Tabla Markdown)\n"
+                f"### 🔬 Análisis Fisiológico y Ejecución (FTP {ftp_actual}W | CP {cp_actual}W)\n"
+                "### 📈 Proyección Banister/Coggan al Cierre de Semana\n"
+                "### 🛡️ Auditoría Fisiológica Automática\n"
+                "### 💡 Pro-Tips del Coach (con citas reales)"
+            )
+        elif intencion == "planificar_macrociclo":
+            tools_activas = [tool_macrociclo]
+            reglas_modo = (
+                "MODO ACTIVO: ESTRUCTURA DE TEMPORADA / MACROCICLO (el ciclista ha pedido crear/actualizar objetivos o bloques).\n"
+                "1. Llama a 'estructurar_macrociclo' con fases fisiológicas realistas (Base Z2/FatMax → Construcción Piramidal/Umbral → Especificidad/Bloque HIT Rønnestad → Taper Exponencial 14d Bosquet 2007).\n"
+                "2. Presenta el resumen estratégico claro con fechas, focos fisiológicos y citas reales."
+            )
+        else:
+            tools_activas = []
+            reglas_modo = (
+                "MODO ACTIVO: CONSULTA / AUDITORÍA CIENTÍFICA (SOLO LECTURA — NO MODIFICAR AGENDA).\n"
+                "1. Responde DIRECTAMENTE a la duda o pregunta del ciclista de forma clara, concisa y accionable usando su telemetría real en vivo y la bibliografía verificada.\n"
+                "2. NO replanifiques ni inventes cambios en el calendario. Si tu respuesta sugiere un posible ajuste en su agenda, termina indicando: 'Si quieres que te lo cambie en la Agenda, dímelo y lo actualizo.'\n"
+                "3. Cuando recomiendes fuerza en bici (baja cadencia), menciona honestamente Hansen & Rønnestad (2017) y sugiere complementar con 2×/sem de fuerza pesada fuera de la bici (Rønnestad & Mujika 2014).\n"
+                "4. Cita autor y año real de la bibliografía permitida. Nunca inventes estudios ni DOIs."
+            )
+
         dist_info = niveles.get("distribucion") or {}
         system_prompt = (
             f"Hoy es {nombre_dia(hoy_dt)} {hoy_dt.strftime('%Y-%m-%d')}.\n"
@@ -1725,7 +1786,7 @@ def chat_entrenador(
             f"- TID 42d (Seiler 3 Zonas): {dist_info.get('z1_z2_pct')}% Z1 / {dist_info.get('z3_z4_pct')}% Z2 / {dist_info.get('z5_pct')}% Z3 | Polarization-Index (Treff 2019): {dist_info.get('polarization_index')} a.U. ({dist_info.get('modelo')}).\n"
             f"- Niveles de Progresión (1.0-9.5): Z2={niveles['resistencia_z2']} | Torque={niveles['tempo_torque']} | Sweet Spot={niveles['sweet_spot']} | FTP={niveles['umbral_ftp']} | VO2max={niveles['vo2max']} | Durabilidad(kJ/kg)={niveles['durabilidad_kj']}.\n"
             f"- Últimos 365 días: {horas_ultimo_ano} h y {desnivel_ultimo_ano:,} m | Récord: {salida_mas_larga_h} h ({salida_mas_larga_desnivel:,} m) | Últimas 4 sem: {media_horas_ultimas_4_sem} h/sem.\n\n"
-            "🛡️ GUARDRAILS ACTIVOS ESTA SEMANA (OBLIGATORIO RESPETAR):\n"
+            "🛡️ GUARDRAILS ACTIVOS ESTA SEMANA:\n"
             f"- Estado del ciclo: {contexto_carga['fase_regla']}\n"
             f"- Rango seguro TSS semanal: {contexto_carga['tss_objetivo_min']}–{contexto_carga['tss_objetivo_max']} TSS | Máx sesiones duras (Z4/Z5): {contexto_carga['max_dias_calidad']}/sem.\n\n"
             "📚 BIBLIOGRAFÍA PERMITIDA (PROHIBIDO INVENTAR ESTUDIOS O DOIs):\n"
@@ -1740,17 +1801,7 @@ def chat_entrenador(
             f"- Disponibilidad semanal: {disponibilidad_guardada}\n"
             f"- {txt_bloque_hoy}\n"
             f"- Agenda actual: {txt_sesiones_bd}\n\n"
-            "REGLAS DE EJECUCIÓN:\n"
-            f"1. OBLIGATORIO: genera EXACTAMENTE UNA sesión por día y ÚNICAMENTE para estas fechas válidas: [{fechas_validas_str}]. PROHIBIDO incluir días pasados (ayer o antes), días fuera de ese rango (como el lunes siguiente si no se pidió) o dos sesiones en la misma fecha.\n"
-            "2. En 'actualizar_calendario', indica un 'tipo_sesion' científico exacto ('Seiler 4x8m VO2max', 'Rønnestad 30/15s', 'Over-Unders Umbral', 'Sweet Spot Progresivo', 'Torque 65rpm', 'Fondo Z2 + Durabilidad', 'Z2 FatMax', 'Z1 Regenerativo', 'Descanso'). El motor de Python generará los bloques calibrados, validará W'bal y calculará NP (30s) y TSS exactos.\n"
-            "3. Cuando recomiendes fuerza en bici (baja cadencia), menciona honestamente el hallazgo de Hansen & Rønnestad (2017) y sugiere complementar con 2×/sem de fuerza pesada fuera de la bici (Rønnestad & Mujika 2014).\n"
-            "4. Cita siempre el autor y año real de los estudios anteriores cuando justifiques entrenamientos, cargas o nutrición. Nunca inventes papers.\n"
-            "5. Tras llamar a 'actualizar_calendario', usa los datos exactos devueltos en 'guardado', 'pmc_proyeccion' y 'auditoria' para presentar:\n"
-            "### 🗓 Planificación Semanal\n(Tabla Markdown)\n"
-            f"### 🔬 Análisis Fisiológico y Ejecución (FTP {ftp_actual}W | CP {cp_actual}W)\n"
-            "### 📈 Proyección Banister/Coggan al Cierre de Semana\n"
-            "### 🛡️ Auditoría Fisiológica Automática\n"
-            "### 💡 Pro-Tips del Coach (con citas reales)"
+            f"{reglas_modo}"
         )
 
         mensajes = [{"role": "system", "content": system_prompt}]
@@ -1762,44 +1813,54 @@ def chat_entrenador(
         mensajes.append({"role": "user", "content": mensaje.texto})
 
         herramienta_ejecutada = False
+        accion_realizada = "consulta"
         ultimo_guardado = None
         ultima_auditoria = None
         ultima_proyeccion = None
 
-        for _ in range(2):
+        max_vueltas = 2 if tools_activas else 1
+        for _ in range(max_vueltas):
             try:
                 kwargs_groq = {
                     "model": "openai/gpt-oss-120b" if not herramienta_ejecutada else "openai/gpt-oss-20b",
                     "messages": mensajes,
                     "max_tokens": 1800,
                 }
-                if not herramienta_ejecutada:
-                    kwargs_groq["tools"] = tools
+                if not herramienta_ejecutada and tools_activas:
+                    kwargs_groq["tools"] = tools_activas
                     kwargs_groq["tool_choice"] = "auto"
 
                 respuesta_ia = client.chat.completions.create(**kwargs_groq)
             except Exception as err_groq:
                 err_str = str(err_groq)
-                sesiones_rescatadas = extraer_sesiones_de_json_truncado(err_str)
-                if sesiones_rescatadas:
-                    res_emergencia = actualizar_calendario(sesiones=sesiones_rescatadas)
-                    return {
-                        "respuesta": formatear_respuesta_semanal_markdown(
-                            res_emergencia.get("guardado", []),
-                            ftp_actual,
-                            res_emergencia.get("auditoria"),
-                            res_emergencia.get("pmc_proyeccion"),
-                        )
-                    }
+                if intencion == "planificar_semana":
+                    sesiones_rescatadas = extraer_sesiones_de_json_truncado(err_str)
+                    if sesiones_rescatadas:
+                        res_emergencia = actualizar_calendario(sesiones=sesiones_rescatadas)
+                        return {
+                            "accion_realizada": "calendario_actualizado",
+                            "respuesta": formatear_respuesta_semanal_markdown(
+                                res_emergencia.get("guardado", []),
+                                ftp_actual,
+                                res_emergencia.get("auditoria"),
+                                res_emergencia.get("pmc_proyeccion"),
+                            )
+                        }
                 if ultimo_guardado:
-                    return {"respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual, ultima_auditoria, ultima_proyeccion)}
+                    return {
+                        "accion_realizada": "calendario_actualizado",
+                        "respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual, ultima_auditoria, ultima_proyeccion),
+                    }
                 raise err_groq
 
             msg_ia = respuesta_ia.choices[0].message
             mensajes.append(msg_ia.model_dump(exclude_unset=True))
 
-            if not msg_ia.tool_calls:
-                return {"respuesta": msg_ia.content or "Plan actualizado correctamente."}
+            if not msg_ia.tool_calls or not tools_activas:
+                return {
+                    "accion_realizada": accion_realizada,
+                    "respuesta": msg_ia.content or "Consulta completada.",
+                }
 
             for tool_call in msg_ia.tool_calls:
                 func_name = tool_call.function.name
@@ -1807,10 +1868,13 @@ def chat_entrenador(
                     args = json.loads(tool_call.function.arguments)
                 except json.JSONDecodeError:
                     if ultimo_guardado:
-                        return {"respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual, ultima_auditoria, ultima_proyeccion)}
+                        return {
+                            "accion_realizada": "calendario_actualizado",
+                            "respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual, ultima_auditoria, ultima_proyeccion),
+                        }
                     return {"error_interno": "La IA se atascó al procesar los datos. Inténtalo de nuevo."}
 
-                if func_name == "estructurar_macrociclo":
+                if func_name == "estructurar_macrociclo" and intencion == "planificar_macrociclo":
                     resultado = estructurar_macrociclo(
                         objetivo=args.get("objetivo"),
                         fecha_meta=args.get("fecha_meta"),
@@ -1820,7 +1884,9 @@ def chat_entrenador(
                         tipo_evento=args.get("tipo_evento"),
                         disponibilidad_semanal=args.get("disponibilidad_semanal")
                     )
-                elif func_name == "actualizar_calendario":
+                    if "error" not in resultado:
+                        accion_realizada = "macrociclo_actualizado"
+                elif func_name == "actualizar_calendario" and intencion == "planificar_semana":
                     resultado = actualizar_calendario(
                         objetivo=args.get("objetivo"),
                         fecha_meta=args.get("fecha_meta"),
@@ -1830,8 +1896,10 @@ def chat_entrenador(
                     ultimo_guardado = resultado.get("guardado")
                     ultima_auditoria = resultado.get("auditoria")
                     ultima_proyeccion = resultado.get("pmc_proyeccion")
+                    if ultimo_guardado:
+                        accion_realizada = "calendario_actualizado"
                 else:
-                    resultado = {"aviso": "Consulta leída de memoria."}
+                    resultado = {"aviso": "Acción no permitida en modo consulta; responde solo al usuario sin modificar la BD."}
 
                 mensajes.append({
                     "role": "tool",
@@ -1842,8 +1910,14 @@ def chat_entrenador(
                 herramienta_ejecutada = True
 
         if ultimo_guardado:
-            return {"respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual, ultima_auditoria, ultima_proyeccion)}
-        return {"respuesta": "He actualizado tu estructura de entrenamiento en la Agenda."}
+            return {
+                "accion_realizada": "calendario_actualizado",
+                "respuesta": formatear_respuesta_semanal_markdown(ultimo_guardado, ftp_actual, ultima_auditoria, ultima_proyeccion),
+            }
+        return {
+            "accion_realizada": accion_realizada,
+            "respuesta": "He actualizado tu estructura de entrenamiento.",
+        }
     except Exception as e:
         return {"error_interno": f"Fallo en la matriz: {str(e)}"}
 
@@ -1864,14 +1938,14 @@ def obtener_estadisticas_dashboard(
         perfil_potencia = telemetria["perfil_potencia"]
         niveles = calcular_niveles_progresion(db, usuario.id, ftp, peso=peso)
 
-        hace_60d = datetime.now() - timedelta(days=60)
+        hace_60d = phys.ahora_local() - timedelta(days=60)
         acts_60d = db.query(models.Activity).filter(
             models.Activity.usuario_id == usuario.id,
             models.Activity.start_date_local >= hace_60d
         ).all()
         eficiencia = phys.calcular_eficiencia_aerobica(acts_60d, ftp, peso=peso)
 
-        fecha_limite = datetime.now() - timedelta(days=30)
+        fecha_limite = phys.ahora_local() - timedelta(days=30)
         historial = db.query(models.Activity).filter(
             models.Activity.usuario_id == usuario.id,
             models.Activity.icu_ctl.isnot(None),
@@ -1907,11 +1981,22 @@ def obtener_estadisticas_dashboard(
             "Escribe un diagnóstico fisiológico riguroso, basado en evidencia real (cita solo autores válidos como Seiler, Plews, Foster, Maunder, Rønnestad, Bosquet, San-Millán, Skiba), en 2 párrafos accionables sobre estado de forma, limitantes y recomendación exacta para los próximos 7 días. Sin saludos."
         )
 
-        response = client.chat.completions.create(
-            model="openai/gpt-oss-20b",
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=1000
+        explicacion_texto = (
+            f"Estado actual ({readiness['veredicto']}, {readiness['score']}%): CTL {ctl} / ATL {atl} / TSB {tsb:+.1f} "
+            f"(Ramp {readiness['ramp_rate']:+.1f} CTL/sem). {eficiencia['estado_base_aerobica']}. "
+            f"Perfil {perfil_potencia['fenotipo']} (CP {telemetria['cp']}W, W' {perfil_potencia['w_prime_kj']} kJ): "
+            f"prioriza {perfil_potencia['limitante_principal']} respetando el reparto {dist_info.get('modelo', 'Seiler')}."
         )
+        try:
+            response = client.chat.completions.create(
+                model="openai/gpt-oss-20b",
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=1000
+            )
+            if response.choices and response.choices[0].message.content:
+                explicacion_texto = response.choices[0].message.content
+        except Exception as err_llm:
+            print(f"Fallback diagnóstico /stats (Groq no disponible): {err_llm}")
 
         return {
             "usuario_nombre": usuario.nombre,
@@ -1933,7 +2018,7 @@ def obtener_estadisticas_dashboard(
             "eficiencia_aerobica": eficiencia,
             "niveles_progresion": niveles,
             "referencias_cientificas": refs.listar_bibliografia_completa(),
-            "explicacion_ia": response.choices[0].message.content,
+            "explicacion_ia": explicacion_texto,
             "grafica_ctl": grafica_ctl,
             "grafica_atl": grafica_atl
         }

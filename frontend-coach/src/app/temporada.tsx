@@ -13,8 +13,9 @@ import {
   RefreshControl,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
+import { API_BASE_URL } from '../constants/auth';
 
-const API_BASE = 'https://ai-cycling-coach-822a.onrender.com';
+const API_BASE = API_BASE_URL;
 const MONO_FONT = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
 const DIAS_SEMANA = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -87,7 +88,21 @@ export default function TemporadaScreen() {
       if (!res.ok) return;
       const data = await res.json();
       if (data.telemetria) setTelemetria(data.telemetria);
-      if (data.macrociclo) setMacrociclo(data.macrociclo);
+      if (data.macrociclo) {
+        setMacrociclo(data.macrociclo);
+        // Sincronizar disponibilidad guardada real en los controles del modal L-D
+        const dispTexto: string = data.macrociclo.disponibilidad || '';
+        if (dispTexto) {
+          const parsed: Record<string, number> = { L: 0, M: 0, X: 0, J: 0, V: 0, S: 0, D: 0 };
+          let encontrados = 0;
+          const matches = dispTexto.toUpperCase().matchAll(/\b([LMXJVSD])\s*=\s*(\d+(?:\.\d+)?)H/g);
+          for (const m of matches) {
+            parsed[m[1]] = Number(m[2]);
+            encontrados++;
+          }
+          if (encontrados > 0) setHorasDia(parsed);
+        }
+      }
       if (Array.isArray(data.actividades_realizadas)) {
         setActividadesRealizadas(data.actividades_realizadas);
       }
@@ -123,10 +138,13 @@ export default function TemporadaScreen() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ horas_por_dia: horasDia }),
       });
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === 'success') {
         setDispModalVisible(false);
         await cargarDatosTemporada();
         Alert.alert('Disponibilidad Guardada 🕒', 'El Coach IA respetará estos topes diarios.');
+      } else {
+        Alert.alert('Error', data.detail || data.error || 'No se pudo guardar la disponibilidad.');
       }
     } catch {
       Alert.alert('Error', 'No se pudo guardar la disponibilidad.');
@@ -138,17 +156,24 @@ export default function TemporadaScreen() {
       Alert.alert('Falta el nombre', 'Escribe el nombre de la prueba o reto.');
       return;
     }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(nuevoObj.fecha_meta.trim())) {
+      Alert.alert('Fecha inválida', 'Introduce la fecha en formato YYYY-MM-DD (ej. 2027-06-20).');
+      return;
+    }
     try {
       const res = await fetch(`${API_BASE}/api/objetivos`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(nuevoObj),
       });
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === 'success') {
         setObjModalVisible(false);
         setNuevoObj({ nombre: '', fecha_meta: '2027-06-20', prioridad: 'B', tipo_evento: 'Gran Fondo' });
         await cargarDatosTemporada();
         Alert.alert('Objetivo Añadido 🎯', 'Ya forma parte de tu temporada.');
+      } else {
+        Alert.alert('No se pudo guardar', data.detail || data.error || 'Revisa los datos introducidos.');
       }
     } catch {
       Alert.alert('Error', 'No se pudo guardar el objetivo.');

@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import {
   API_BASE_URL,
   UsuarioAuth,
+  getAuthToken,
   getAuthUser,
   guardarSesionLocal,
   cerrarSesionLocal,
@@ -184,11 +185,18 @@ export default function PerfilScreen() {
           intervals_api_key: editApiKey || null,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.usuario) {
-        setUsuario(data.usuario);
+        const tokenActual = getAuthToken();
+        if (tokenActual) {
+          await guardarSesionLocal(tokenActual, data.usuario);
+        } else {
+          setUsuario(data.usuario);
+        }
         setEditApiKey('');
         Alert.alert('Perfil Guardado ✅', 'Tus zonas fisiológicas y conexión con Intervals.icu se han actualizado.');
+      } else {
+        Alert.alert('Error', data.detail || data.error || 'No se pudo guardar el perfil.');
       }
     } catch {
       Alert.alert('Error', 'No se pudo guardar el perfil.');

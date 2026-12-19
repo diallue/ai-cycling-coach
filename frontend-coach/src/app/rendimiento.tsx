@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   StyleSheet,
   Text,
@@ -13,9 +13,11 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { LineChart } from 'react-native-gifted-charts';
 import { Ionicons } from '@expo/vector-icons';
+import { useFocusEffect } from 'expo-router';
+import { API_BASE_URL } from '../constants/auth';
 
 const screenWidth = Dimensions.get('window').width;
-const API_BASE = 'https://ai-cycling-coach-822a.onrender.com';
+const API_BASE = API_BASE_URL;
 
 const POWER_ZONES = [
   { z: 'Z1', name: 'Recuperación Activa', minPct: 0, maxPct: 55, color: '#94a3b8' },
@@ -33,18 +35,20 @@ export default function RendimientoScreen() {
   const [sincronizando, setSincronizando] = useState(false);
   const [mostrarBibliografia, setMostrarBibliografia] = useState(false);
 
-  const cargarEstadisticas = async () => {
+  const cargarEstadisticas = useCallback(async () => {
     try {
       const res = await fetch(`${API_BASE}/stats?t=${Date.now()}`);
       if (!res.ok) return;
       const data = await res.json();
-      setStats(data);
+      if (!data.error) {
+        setStats(data);
+      }
     } catch (error) {
       console.error('Error cargando estadísticas:', error);
     } finally {
       setCargando(false);
     }
-  };
+  }, []);
 
   const sincronizarConIntervals = async () => {
     setSincronizando(true);
@@ -58,9 +62,11 @@ export default function RendimientoScreen() {
     }
   };
 
-  useEffect(() => {
-    cargarEstadisticas();
-  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      cargarEstadisticas();
+    }, [cargarEstadisticas])
+  );
 
   if (cargando) {
     return (

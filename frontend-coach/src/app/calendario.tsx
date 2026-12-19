@@ -15,8 +15,9 @@ import {
 import { useFocusEffect } from 'expo-router';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
+import { API_BASE_URL, getAuthToken } from '../constants/auth';
 
-const API_BASE = 'https://ai-cycling-coach-822a.onrender.com';
+const API_BASE = API_BASE_URL;
 const MONO_FONT = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
 const COGGAN_ZONES = [
@@ -418,14 +419,23 @@ export default function CalendarioScreen() {
   );
 
   const toggleCompletado = async (id: number) => {
+    const estadoPrevio = sesiones.find((s) => s.id === id)?.estado;
     try {
       setSesiones((prev) =>
         prev.map((s) =>
           s.id === id ? { ...s, estado: s.estado === 'Completado' ? 'Pendiente' : 'Completado' } : s
         )
       );
-      await fetch(`${API_BASE}/api/calendario/toggle/${id}`, { method: 'POST' });
+      const res = await fetch(`${API_BASE}/api/calendario/toggle/${id}`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.error) {
+        throw new Error(data.error || data.detail || 'Error actualizando estado');
+      }
     } catch (error) {
+      if (estadoPrevio !== undefined) {
+        setSesiones((prev) => prev.map((s) => (s.id === id ? { ...s, estado: estadoPrevio } : s)));
+      }
+      Alert.alert('Error', 'No se pudo actualizar el estado de la sesión.');
       console.error('Error al actualizar estado:', error);
     }
   };
@@ -442,12 +452,15 @@ export default function CalendarioScreen() {
           entorno: entornoElegido,
         }),
       });
-      if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.status === 'success') {
         await cargarCalendario();
-        Alert.alert('Sesión de Hoy Adaptada ⚡', `Recalculada a ${minutos} min (${sensacion}).`);
+        Alert.alert('Sesión de Hoy Adaptada ⚡', `${data.sesion} (${data.duracion} min • ${data.tss} TSS).`);
+      } else {
+        Alert.alert('No se pudo adaptar', data.detail || data.error || 'Inténtalo de nuevo.');
       }
     } catch {
-      Alert.alert('Error', 'Fallo al enviar el check-in.');
+      Alert.alert('Error', 'Fallo de conexión al enviar el check-in.');
     } finally {
       setCargando(false);
     }
@@ -476,11 +489,20 @@ export default function CalendarioScreen() {
       const nombreLimpio = nombre.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
       const fileUri = `${FileSystem.documentDirectory}${nombreLimpio}.zwo`;
       const url = `${API_BASE}/api/exportar/zwo/${id}`;
+      const token = getAuthToken();
 
-      const { uri } = await FileSystem.downloadAsync(url, fileUri);
+      const result = await FileSystem.downloadAsync(
+        url,
+        fileUri,
+        token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
+      );
+      if (result.status !== 200) {
+        Alert.alert('Error', 'No se pudo generar el archivo .ZWO.');
+        return;
+      }
 
       if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(uri, {
+        await Sharing.shareAsync(result.uri, {
           mimeType: 'application/xml',
           dialogTitle: 'Exportar entrenamiento (.ZWO)',
         });
@@ -496,11 +518,20 @@ export default function CalendarioScreen() {
       const nombreLimpio = nombre.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
       const fileUri = `${FileSystem.documentDirectory}${nombreLimpio}.fit`;
       const url = `${API_BASE}/api/exportar/archivo/${id}`;
+      const token = getAuthToken();
 
-      const { uri } = await FileSystem.downloadAsync(url, fileUri);
+      const result = await FileSystem.downloadAsync(
+        url,
+        fileUri,
+        token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
+      );
+      if (result.status !== 200) {
+        Alert.alert('Error', 'Verifica que tu cuenta de Intervals.icu esté vinculada para compilar .FIT.');
+        return;
+      }
 
       if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(uri, {
+        await Sharing.shareAsync(result.uri, {
           mimeType: 'application/vnd.ant.fit',
           dialogTitle: 'Exportar entrenamiento (.FIT)',
         });

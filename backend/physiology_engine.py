@@ -1695,6 +1695,7 @@ def clasificar_intencion_chat(texto_usuario: str, ultimo_mensaje_ia: Optional[st
         .replace("í", "i")
         .replace("ó", "o")
         .replace("ú", "u")
+        .replace("ñ", "n")
     )
 
     # 1. Macrociclo / Temporada / Objetivos A-B-C (solo ante verbos de acción explícitos)
