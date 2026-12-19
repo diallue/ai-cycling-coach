@@ -21,6 +21,8 @@ class Usuario(Base):
     lthr = Column(Integer, default=175)
     max_hr = Column(Integer, default=195)
     w_prime = Column(Integer, nullable=True)
+    cp_actual = Column(Integer, nullable=True)
+    power_curve_json = Column(String, nullable=True)
 
     disponibilidad_json = Column(String, nullable=True)
 
@@ -51,6 +53,7 @@ class Activity(Base):
     efficiency_factor = Column(Float, nullable=True)
     decoupling = Column(Float, nullable=True)
     work_kj = Column(Float, nullable=True)
+    zone_times_json = Column(String, nullable=True)
 
     icu_ftp = Column(Integer, nullable=True)
     icu_ctl = Column(Float, nullable=True)

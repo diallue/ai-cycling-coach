@@ -10,6 +10,7 @@ import {
   Modal,
   Platform,
   RefreshControl,
+  Linking,
 } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -282,29 +283,34 @@ function calcularMetricasSesion(sesionItem: any, ftp: number) {
   });
 
   const durationFinal = sesionItem.duracion || Math.round(totalMinCalc);
-  const np = totalMinCalc > 0 ? Math.round(Math.pow(weightedFourthPower / totalMinCalc, 0.25)) : 0;
-  const ifVal = ftp > 0 ? +(np / ftp).toFixed(2) : 0;
+  const npCalc = totalMinCalc > 0 ? Math.round(Math.pow(weightedFourthPower / totalMinCalc, 0.25)) : 0;
+  const np = sesionItem.np ? Number(sesionItem.np) : npCalc;
+  const ifVal = sesionItem.if_val ? Number(sesionItem.if_val) : (ftp > 0 ? +(np / ftp).toFixed(2) : 0);
   const hours = durationFinal / 60;
   const tssCalc = Math.round(hours * Math.pow(ifVal, 2) * 100);
   const tssFinal = sesionItem.tss ? Number(sesionItem.tss) : tssCalc;
-  const kj = Math.round(totalKj * (durationFinal / Math.max(1, totalMinCalc)));
+  const kj = sesionItem.kj ? Number(sesionItem.kj) : Math.round(totalKj * (durationFinal / Math.max(1, totalMinCalc)));
+  const kjKg = sesionItem.kj_kg ? Number(sesionItem.kj_kg) : null;
 
-  let choRate = 45;
-  let choLabel = '40-50 g/h';
-  let hydrationLabel = '600 ml/h (500mg Sodio)';
+  const nutBackend = sesionItem.nutricion || null;
+  let choRate = nutBackend?.cho_g_h ?? 45;
+  let choLabel = nutBackend?.cho_rango || '40-50 g/h';
+  let hydrationLabel = nutBackend?.hidratacion_ml_h || '600 ml/h (500mg Sodio)';
 
-  if (durationFinal <= 55 && ifVal < 0.72) {
-    choRate = 0;
-    choLabel = '0-20 g/h (Sales)';
-    hydrationLabel = '500 ml/h (400mg Sodio)';
-  } else if (durationFinal > 140) {
-    choRate = 85;
-    choLabel = '80-90 g/h (Gut Training 1:0.8)';
-    hydrationLabel = '750 ml/h (700mg Sodio)';
-  } else if (ifVal >= 0.85 || durationFinal >= 90) {
-    choRate = 70;
-    choLabel = '60-80 g/h (Isotónico + Gel)';
-    hydrationLabel = '700 ml/h (600mg Sodio)';
+  if (!nutBackend) {
+    if (durationFinal <= 55 && ifVal < 0.72) {
+      choRate = 0;
+      choLabel = '0-20 g/h (Sales)';
+      hydrationLabel = '500 ml/h (400mg Sodio)';
+    } else if (durationFinal > 140) {
+      choRate = 85;
+      choLabel = '80-90 g/h (Gut Training 1:0.8)';
+      hydrationLabel = '750 ml/h (700mg Sodio)';
+    } else if (ifVal >= 0.85 || durationFinal >= 90) {
+      choRate = 70;
+      choLabel = '60-80 g/h (Isotónico + Gel)';
+      hydrationLabel = '700 ml/h (600mg Sodio)';
+    }
   }
 
   return {
@@ -314,9 +320,13 @@ function calcularMetricasSesion(sesionItem: any, ftp: number) {
     ifVal,
     tss: tssFinal,
     kj,
+    kjKg,
     choPerHour: choLabel,
-    choTotalGrams: Math.round(choRate * hours),
+    choTotalGrams: nutBackend?.cho_total_g ?? Math.round(choRate * hours),
     hydrationPerHour: hydrationLabel,
+    nutricion: nutBackend,
+    wBalSim: sesionItem.w_bal_sim || null,
+    evidencia: sesionItem.evidencia || null,
     coachNote: sesionItem.nota || estBase.coachNote,
     zoneMinutes,
     segments,
@@ -460,6 +470,26 @@ export default function CalendarioScreen() {
     }
   };
 
+  const descargarArchivoZWO = async (id: number, nombre: string) => {
+    try {
+      Alert.alert('Generando...', 'Compilando archivo .ZWO para Zwift / MyWhoosh / Rouvy...');
+      const nombreLimpio = nombre.replace(/[^a-zA-Z0-9]/g, '_').toLowerCase();
+      const fileUri = `${FileSystem.documentDirectory}${nombreLimpio}.zwo`;
+      const url = `${API_BASE}/api/exportar/zwo/${id}`;
+
+      const { uri } = await FileSystem.downloadAsync(url, fileUri);
+
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(uri, {
+          mimeType: 'application/xml',
+          dialogTitle: 'Exportar entrenamiento (.ZWO)',
+        });
+      }
+    } catch {
+      Alert.alert('Error', 'Fallo al descargar el archivo .ZWO.');
+    }
+  };
+
   const descargarArchivoFIT = async (id: number, nombre: string) => {
     try {
       Alert.alert('Generando...', 'Construyendo archivo universal .FIT...');
@@ -528,9 +558,19 @@ export default function CalendarioScreen() {
     const midPct = Math.round(((weeklyZonesMin.Z3 + weeklyZonesMin.Z4) / totalZ) * 100);
     const highPct = Math.max(0, 100 - lowPct - midPct);
 
-    let modeloDist = 'Distribución Piramidal';
-    if (lowPct >= 72 && highPct > midPct) modeloDist = 'Distribución Polarizada (80/20)';
-    else if (midPct >= 32) modeloDist = 'Específico Sweet Spot / Umbral';
+    // Treff et al. (2019) Polarization-Index
+    const f1 = lowPct / 100;
+    const f2 = midPct / 100;
+    const f3 = highPct / 100;
+    const piWeek =
+      f3 <= 0.001 || f3 > f1
+        ? 0
+        : +Math.log10(Math.max(1, (f1 / Math.max(0.01, f2)) * f3 * 100)).toFixed(2);
+
+    let modeloDist = 'Piramidal Científico';
+    if (piWeek > 2.0 && lowPct > highPct && highPct > midPct) modeloDist = `Polarizado (PI ${piWeek})`;
+    else if (midPct >= 32) modeloDist = `Específico Umbral (PI ${piWeek})`;
+    else if (piWeek > 0) modeloDist = `Piramidal (PI ${piWeek})`;
 
     return {
       sesionesEnriquecidas,
@@ -549,6 +589,7 @@ export default function CalendarioScreen() {
       lowPct,
       midPct,
       highPct,
+      piWeek,
       modeloDist,
     };
   }, [sesiones, telemetria.ftp]);
@@ -605,6 +646,12 @@ export default function CalendarioScreen() {
               </Text>
               <Text style={styles.realActivitySub}>
                 ⏱️ {formatDurationHm(item.actividad_real.duracion_min)} • 📍 {item.actividad_real.distancia_km} km • ⛰️ +{item.actividad_real.desnivel_m} m • ⚡ NP {item.actividad_real.np}W • 🔥 {item.actividad_real.tss} TSS
+                {item.actividad_real.vi ? ` • VI ${item.actividad_real.vi}` : ''}
+                {item.actividad_real.ef ? ` • EF ${item.actividad_real.ef}` : ''}
+                {item.actividad_real.decoupling_pct !== null && item.actividad_real.decoupling_pct !== undefined
+                  ? ` • Pw:Hr ${item.actividad_real.decoupling_pct}%`
+                  : ''}
+                {item.actividad_real.kj_kg ? ` • ${item.actividad_real.kj_kg} kJ/kg` : ''}
               </Text>
             </View>
           )}
@@ -613,6 +660,52 @@ export default function CalendarioScreen() {
             <Text style={styles.coachNoteCardTitle}>🎙️ Nota del entrenador</Text>
             <Text style={styles.coachNoteCardText}>{m.coachNote}</Text>
           </View>
+
+          {/* BASE CIENTÍFICA Y VERIFICACIÓN W'bal (SKIBA / GOLDENCHEETAH) */}
+          {m.evidencia && (
+            <View style={styles.scienceProtocolCard}>
+              <Text style={styles.scienceProtocolOverline}>🔬 RESPALDO CIENTÍFICO DEL PROTOCOLO</Text>
+              <Text style={styles.scienceProtocolTitle}>{m.evidencia.nombre_cientifico}</Text>
+              <Text style={styles.scienceProtocolText}>{m.evidencia.mecanismo}</Text>
+              <Text style={styles.scienceProtocolFocus}>🎯 Adaptación: {m.evidencia.foco_adaptacion}</Text>
+
+              {m.wBalSim && !m.isRest && (
+                <View style={styles.wbalBox}>
+                  <Text style={styles.wbalTitle}>
+                    ⚡ Simulación W&apos;bal (GoldenCheetah / Skiba 2015 • CP {m.wBalSim.cp_w}W)
+                  </Text>
+                  <Text
+                    style={[
+                      styles.wbalVerdict,
+                      { color: m.wBalSim.factible ? '#34d399' : '#f43f5e' },
+                    ]}
+                  >
+                    {m.wBalSim.factible ? '✔ ' : '⚠️ '}
+                    {m.wBalSim.veredicto}
+                  </Text>
+                </View>
+              )}
+
+              {Array.isArray(m.evidencia.citas) && m.evidencia.citas.length > 0 && (
+                <View style={{ marginTop: 8, gap: 6 }}>
+                  {m.evidencia.citas.map((c: any) => (
+                    <TouchableOpacity
+                      key={c.id}
+                      style={styles.doiChip}
+                      onPress={() => c.url && Linking.openURL(c.url)}
+                    >
+                      <Text style={styles.doiChipAuthors}>
+                        📚 {c.autores} ({c.anio}) • {c.evidencia}
+                      </Text>
+                      <Text style={styles.doiChipDoi} numberOfLines={1}>
+                        🔗 {c.doi}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+            </View>
+          )}
 
           {!m.isRest && (
             <>
@@ -678,10 +771,23 @@ export default function CalendarioScreen() {
                 })}
               </View>
 
-              <Text style={[styles.hydrationText, { marginTop: 14 }]}>💧 {m.hydrationPerHour}</Text>
+              <View style={styles.nutritionScienceBox}>
+                <Text style={styles.hydrationText}>
+                  🍼 Intra-entreno (Jeukendrup/Podlogar): {m.choPerHour} • Total ~{m.choTotalGrams}g CHO
+                </Text>
+                <Text style={[styles.hydrationText, { color: '#7dd3fc', marginTop: 3 }]}>
+                  💧 {m.hydrationPerHour}
+                  {m.nutricion?.ratio_cho ? ` • ${m.nutricion.ratio_cho}` : ''}
+                </Text>
+                {m.nutricion?.post_cho_g > 0 && (
+                  <Text style={[styles.hydrationText, { color: '#a7f3d0', marginTop: 3 }]}>
+                    🥗 Post-entreno (Thomas/ACSM 2016): {m.nutricion.post_cho_g}g CHO + {m.nutricion.post_proteina_g}g proteína
+                  </Text>
+                )}
+              </View>
 
               <TouchableOpacity style={styles.exportBtn} onPress={() => abrirSelectorExportacion(item)}>
-                <Text style={styles.exportBtnText}>🚀 Exportar entrenamiento al ciclocomputador</Text>
+                <Text style={styles.exportBtnText}>🚀 Exportar entrenamiento al ciclocomputador / rodillo</Text>
               </TouchableOpacity>
             </>
           )}
@@ -829,8 +935,22 @@ export default function CalendarioScreen() {
               <View style={styles.kpiCard}>
                 <Text style={[styles.kpiLabel, { color: '#fbbf24' }]}>🍼 NUTRICIÓN CHO</Text>
                 <Text style={[styles.kpiMainVal, { color: '#fbbf24' }]}>{resumenMicrociclo.totalChoGrams} g</Text>
-                <Text style={styles.kpiSub}>60-90 g/h en ruta</Text>
+                <Text style={styles.kpiSub}>Jeukendrup / Podlogar</Text>
               </View>
+              {telemetria.pmc_proyeccion && telemetria.pmc_proyeccion.ctl_proyectado > 0 && (
+                <View style={[styles.kpiCard, { width: '100%', borderColor: '#1e3a5f' }]}>
+                  <Text style={[styles.kpiLabel, { color: '#38bdf8' }]}>
+                    📈 PROYECCIÓN BANISTER/COGGAN AL CIERRE DE SEMANA
+                  </Text>
+                  <Text style={styles.kpiSub}>
+                    CTL: <Text style={{ color: '#38bdf8', fontWeight: '900' }}>{telemetria.pmc_proyeccion.ctl_proyectado}</Text> ({telemetria.pmc_proyeccion.ramp_rate_proyectado >= 0 ? '+' : ''}{telemetria.pmc_proyeccion.ramp_rate_proyectado}) •{' '}
+                    TSB fin: <Text style={{ color: '#34d399', fontWeight: '900' }}>{telemetria.pmc_proyeccion.tsb_proyectado > 0 ? '+' : ''}{telemetria.pmc_proyeccion.tsb_proyectado}</Text>
+                    {telemetria.pmc_proyeccion.monotonia_proyectada !== null && telemetria.pmc_proyeccion.monotonia_proyectada !== undefined
+                      ? ` • Monotonía Foster: ${telemetria.pmc_proyeccion.monotonia_proyectada}`
+                      : ''}
+                  </Text>
+                </View>
+              )}
             </View>
           )}
         </View>
@@ -978,6 +1098,20 @@ export default function CalendarioScreen() {
                           <Text style={styles.stripLabel}>NP: </Text>
                           <Text style={{ color: '#38bdf8', fontWeight: '800' }}>{m.np}W</Text>
                         </Text>
+                        {m.kjKg ? (
+                          <Text style={styles.stripItem}>
+                            <Text style={styles.stripLabel}>Durab: </Text>
+                            <Text style={{ color: '#c084fc', fontWeight: '800' }}>{m.kjKg} kJ/kg</Text>
+                          </Text>
+                        ) : null}
+                        {m.wBalSim && m.wBalSim.max_depletion_pct >= 5 ? (
+                          <Text style={styles.stripItem}>
+                            <Text style={styles.stripLabel}>W&apos;bal: </Text>
+                            <Text style={{ color: m.wBalSim.factible ? '#34d399' : '#f43f5e', fontWeight: '800' }}>
+                              mín {m.wBalSim.min_w_bal_pct}%
+                            </Text>
+                          </Text>
+                        ) : null}
                       </View>
                       <View style={styles.choBadge}>
                         <Text style={styles.choBadgeText}>⚡ {m.choPerHour}</Text>
@@ -1121,8 +1255,19 @@ export default function CalendarioScreen() {
                 descargarArchivoFIT(selector.id, selector.nombre);
               }}
             >
-              <Text style={styles.deviceOptionTitle}>⚪ Bryton / IGPSport / Otros</Text>
+              <Text style={styles.deviceOptionTitle}>⚪ Bryton / IGPSport / Otros (.FIT)</Text>
               <Text style={styles.deviceOptionSub}>Generar y compartir archivo binario universal (.FIT)</Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.deviceOption}
+              onPress={() => {
+                setSelector({ ...selector, visible: false });
+                descargarArchivoZWO(selector.id, selector.nombre);
+              }}
+            >
+              <Text style={styles.deviceOptionTitle}>🟠 Zwift / MyWhoosh / Rouvy (.ZWO)</Text>
+              <Text style={styles.deviceOptionSub}>Descarga directa de archivo estructurado XML con cadencia y zonas</Text>
             </TouchableOpacity>
 
             <TouchableOpacity style={styles.cancelModalBtn} onPress={() => setSelector({ ...selector, visible: false })}>
@@ -1499,4 +1644,45 @@ const styles = StyleSheet.create({
   },
   coachNoteCardTitle: { fontSize: 12, fontWeight: '900', color: '#34d399', marginBottom: 6 },
   coachNoteCardText: { fontSize: 14, color: '#e2e8f0', lineHeight: 21 },
+
+  scienceProtocolCard: {
+    marginTop: 12,
+    backgroundColor: '#020617',
+    borderColor: '#1e3a5f',
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 12,
+  },
+  scienceProtocolOverline: { fontSize: 9.5, fontWeight: '900', color: '#38bdf8', fontFamily: MONO_FONT, letterSpacing: 0.5 },
+  scienceProtocolTitle: { fontSize: 14, fontWeight: '900', color: '#ffffff', marginTop: 4 },
+  scienceProtocolText: { fontSize: 12, color: '#cbd5e1', marginTop: 4, lineHeight: 17 },
+  scienceProtocolFocus: { fontSize: 11, color: '#fbbf24', fontWeight: '700', marginTop: 6 },
+  wbalBox: {
+    marginTop: 8,
+    backgroundColor: 'rgba(15,23,42,0.9)',
+    borderColor: '#1e293b',
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 8,
+  },
+  wbalTitle: { fontSize: 10, fontWeight: '800', color: '#94a3b8', fontFamily: MONO_FONT },
+  wbalVerdict: { fontSize: 11.5, fontWeight: '800', marginTop: 3 },
+  doiChip: {
+    backgroundColor: '#0f172a',
+    borderColor: '#334155',
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  doiChipAuthors: { fontSize: 10.5, fontWeight: '800', color: '#38bdf8' },
+  doiChipDoi: { fontSize: 10, color: '#fbbf24', marginTop: 2, fontFamily: MONO_FONT },
+  nutritionScienceBox: {
+    marginTop: 14,
+    backgroundColor: '#020617',
+    borderColor: '#1e293b',
+    borderWidth: 1,
+    borderRadius: 12,
+    padding: 10,
+  },
 });

@@ -12,6 +12,8 @@ export interface UsuarioAuth {
   peso_actual: number;
   lthr: number;
   max_hr: number;
+  w_prime?: number | null;
+  cp_actual?: number | null;
   intervals_athlete_id: string;
   intervals_conectado: boolean;
   disponibilidad?: string | null;

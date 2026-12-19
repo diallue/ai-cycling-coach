@@ -55,6 +55,8 @@ export default function TemporadaScreen() {
 
   const [dispModalVisible, setDispModalVisible] = useState(false);
   const [objModalVisible, setObjModalVisible] = useState(false);
+  const [analisisAct, setAnalisisAct] = useState<any>(null);
+  const [cargandoAnalisis, setCargandoAnalisis] = useState(false);
   const [horasDia, setHorasDia] = useState<Record<string, number>>({
     L: 2,
     M: 2,
@@ -159,6 +161,21 @@ export default function TemporadaScreen() {
       await cargarDatosTemporada();
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const abrirAnalisisActividad = async (actId: string) => {
+    setCargandoAnalisis(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/actividad/${encodeURIComponent(actId)}/analisis`);
+      if (res.ok) {
+        const data = await res.json();
+        setAnalisisAct(data);
+      }
+    } catch {
+      Alert.alert('Error', 'No se pudo cargar el análisis científico de la actividad.');
+    } finally {
+      setCargandoAnalisis(false);
     }
   };
 
@@ -352,7 +369,12 @@ export default function TemporadaScreen() {
                 const colorZona = pctFtp <= 75 ? '#38bdf8' : pctFtp <= 90 ? '#10b981' : '#f59e0b';
 
                 return (
-                  <View key={act.id} style={styles.activityCard}>
+                  <TouchableOpacity
+                    key={act.id}
+                    activeOpacity={0.85}
+                    onPress={() => abrirAnalisisActividad(act.id)}
+                    style={styles.activityCard}
+                  >
                     <View style={styles.activityHeader}>
                       <View style={styles.tssBadgeDone}>
                         <Text style={styles.tssBadgeDoneLabel}>TSS</Text>
@@ -392,18 +414,40 @@ export default function TemporadaScreen() {
                       </Text>
                       {act.hr_avg > 0 && (
                         <Text style={styles.metricItem}>
-                          <Text style={styles.metricLabel}>FC Media: </Text>
+                          <Text style={styles.metricLabel}>FC: </Text>
                           <Text style={{ color: '#fb7185', fontWeight: '800' }}>{act.hr_avg} bpm</Text>
                         </Text>
                       )}
                       {act.kj > 0 && (
                         <Text style={styles.metricItem}>
                           <Text style={styles.metricLabel}>Trabajo: </Text>
-                          <Text style={{ color: '#c084fc', fontWeight: '800' }}>{act.kj} kJ</Text>
+                          <Text style={{ color: '#c084fc', fontWeight: '800' }}>
+                            {act.kj} kJ{act.kj_kg ? ` (${act.kj_kg} kJ/kg)` : ''}
+                          </Text>
+                        </Text>
+                      )}
+                      {act.vi ? (
+                        <Text style={styles.metricItem}>
+                          <Text style={styles.metricLabel}>VI: </Text>
+                          <Text style={styles.metricValWhite}>{act.vi}</Text>
+                        </Text>
+                      ) : null}
+                      {act.ef ? (
+                        <Text style={styles.metricItem}>
+                          <Text style={styles.metricLabel}>EF: </Text>
+                          <Text style={{ color: '#38bdf8', fontWeight: '800' }}>{act.ef}</Text>
+                        </Text>
+                      ) : null}
+                      {act.decoupling_pct !== null && act.decoupling_pct !== undefined && (
+                        <Text style={styles.metricItem}>
+                          <Text style={styles.metricLabel}>Pw:Hr: </Text>
+                          <Text style={{ color: act.decoupling_pct <= 5 ? '#34d399' : '#f59e0b', fontWeight: '800' }}>
+                            {act.decoupling_pct}%
+                          </Text>
                         </Text>
                       )}
                     </View>
-                  </View>
+                  </TouchableOpacity>
                 );
               })
             )}
@@ -512,6 +556,68 @@ export default function TemporadaScreen() {
             <TouchableOpacity style={styles.primaryModalBtn} onPress={guardarNuevoObjetivoBD}>
               <Text style={styles.primaryModalBtnText}>Guardar Objetivo</Text>
             </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* MODAL AUDITORÍA CIENTÍFICA POST-ENTRENO */}
+      <Modal visible={analisisAct !== null || cargandoAnalisis} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeaderRow}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.modalTitle}>🔬 Auditoría Fisiológica Post-Entreno</Text>
+                <Text style={styles.modalSubheader}>
+                  {analisisAct?.nombre || 'Analizando VI, EF, Pw:Hr y Durabilidad (kJ/kg)...'}
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.closeIconBtn} onPress={() => setAnalisisAct(null)}>
+                <Text style={{ color: '#cbd5e1', fontWeight: 'bold' }}>✕</Text>
+              </TouchableOpacity>
+            </View>
+
+            {cargandoAnalisis ? (
+              <View style={{ padding: 24, alignItems: 'center' }}>
+                <ActivityIndicator size="large" color="#10b981" />
+              </View>
+            ) : analisisAct ? (
+              <View style={{ marginTop: 12, gap: 10 }}>
+                <View style={styles.metricsGridRow}>
+                  <Text style={styles.metricItem}>
+                    <Text style={styles.metricLabel}>NP/AP: </Text>
+                    <Text style={styles.metricValWhite}>{analisisAct.np}W / {analisisAct.ap || analisisAct.np}W</Text>
+                  </Text>
+                  <Text style={styles.metricItem}>
+                    <Text style={styles.metricLabel}>VI: </Text>
+                    <Text style={{ color: '#fbbf24', fontWeight: '800' }}>{analisisAct.vi}</Text>
+                  </Text>
+                  <Text style={styles.metricItem}>
+                    <Text style={styles.metricLabel}>EF: </Text>
+                    <Text style={{ color: '#38bdf8', fontWeight: '800' }}>{analisisAct.ef}</Text>
+                  </Text>
+                  <Text style={styles.metricItem}>
+                    <Text style={styles.metricLabel}>Durabilidad: </Text>
+                    <Text style={{ color: '#c084fc', fontWeight: '800' }}>{analisisAct.kj} kJ ({analisisAct.kj_kg} kJ/kg)</Text>
+                  </Text>
+                  {analisisAct.decoupling_pct !== null && analisisAct.decoupling_pct !== undefined && (
+                    <Text style={styles.metricItem}>
+                      <Text style={styles.metricLabel}>Pw:Hr: </Text>
+                      <Text style={{ color: analisisAct.decoupling_pct <= 5 ? '#34d399' : '#f59e0b', fontWeight: '800' }}>
+                        {analisisAct.decoupling_pct}%
+                      </Text>
+                    </Text>
+                  )}
+                </View>
+
+                <View style={{ gap: 6 }}>
+                  {(analisisAct.observaciones || []).map((obs: string, idx: number) => (
+                    <Text key={idx} style={styles.estrategiaText}>
+                      • {obs}
+                    </Text>
+                  ))}
+                </View>
+              </View>
+            ) : null}
           </View>
         </View>
       </Modal>

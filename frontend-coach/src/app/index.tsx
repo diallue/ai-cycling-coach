@@ -23,7 +23,7 @@ interface Mensaje {
 const QUICK_PROMPTS = [
   '🗺️ Estructúrame el plan por bloques para mi objetivo',
   '🗓️ Planifícame la semana según mi bloque activo',
-  '🎯 Quiero añadir un objetivo secundario (carrera B) a la temporada',
+  '🔬 Audita científicamente mi estado actual (PI, W\'bal, Foster y estudios)',
   '🦵 Hoy siento las piernas cargadas, adapta mi sesión de hoy',
   '🍼 ¿Qué estrategia de carbohidratos y sodio sigo el fin de semana?',
 ];
@@ -185,7 +185,7 @@ export default function ChatCoachScreen() {
     {
       rol: 'ia',
       texto:
-        '¡Hola Diego! Soy tu **Director Deportivo y Fisiólogo IA** de VeloCoach Pro. Estoy conectado a tu base de datos y a tus métricas de Intervals.icu. ¿Planificamos o ajustamos las sesiones de esta semana?',
+        '¡Hola! Soy tu **Director Deportivo y Fisiólogo Jefe** de VeloCoach Pro. Cada entrenamiento, proyección PMC y consejo está validado con algoritmos open-source (**GoldenCheetah W\'bal & NP 30s**) y estudios revisados por pares (**Seiler, Rønnestad, Plews, Foster, Bosquet, Maunder, Jeukendrup**). ¿Planificamos o auditamos tu semana?',
     },
   ]);
   const [input, setInput] = useState('');
@@ -254,7 +254,7 @@ export default function ChatCoachScreen() {
             </View>
           </View>
           <Text style={styles.headerSub} numberOfLines={1}>
-            Sincronizado con tu FTP, Zonas Coggan y datos
+            Motor Científico: CP/W&apos; • W&apos;bal • Seiler/Treff • Plews HRV • Foster
           </Text>
         </View>
       </View>
